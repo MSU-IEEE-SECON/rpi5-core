@@ -224,7 +224,10 @@ class LapDriver(Node):
         centre = (ex - f * c, ey - f * s, eth)
         if self.planner_name == 'path':
             self._feed_camera(centre, now)
+            t0 = time.perf_counter()
             vx, vy, wz, state, info = self.planner.step(centre, world, dt)
+            self.plan_ms = (time.perf_counter() - t0) * 1000.0
+            self.plan_ms_max = max(getattr(self, 'plan_ms_max', 0.0), self.plan_ms)
         else:
             vx, vy, wz, state, info = self.planner.step(centre, world)
         self.cmd = (vx, vy, wz)
@@ -242,7 +245,8 @@ class LapDriver(Node):
         self._log(state, f"x={centre[0]:.2f} y={centre[1]:.2f} hdg={math.degrees(eth):+4.0f} "
                          f"leg={info.get('leg')} laps={info.get('laps')} q={self.loc.quality:.2f} "
                          f"off={info.get('offset')} gain={self.gain.t:.2f}/{self.gain.r:.2f} "
-                         f"v=({vx:+.2f},{vy:+.2f},{wz:+.2f})")
+                         f"v=({vx:+.2f},{vy:+.2f},{wz:+.2f}) "
+                         f"plan={getattr(self, 'plan_ms', 0.0):.1f}ms max={getattr(self, 'plan_ms_max', 0.0):.1f}ms")
         if state == 'DONE':
             self.stop()
             if not getattr(self, '_dumped', False):
