@@ -43,7 +43,8 @@ what to change, and next steps. Link the log files or commits it is based on.
 - **Raspberry Pi 5**, Ubuntu 24.04, ROS 2 Jazzy, `ROS_DOMAIN_ID=42`, user `rover`.
 - **RPLIDAR C1** at `/dev/rplidar` (460800 baud), mounted upside down: `laser_yaw` 180, mirror off.
   Only the front ±75° is used (the rear is blocked by the rover). Scan plane 2 in high, so the
-  1.5 in center rail is invisible to it.
+  1.5 in center rail is invisible to it. Shimmed level on Nov 17 (it was tilted ~2 deg and hit the
+  floor 1.4 m ahead). Check: from the start box, straight ahead must read about 1.8 m.
 - **ESP32** at `/dev/esp32`, running the teammate's **micro-ROS** firmware
   (`~/sewer/esp32-firmware/micro_ros_driver` on the Pi). Serial **921600** baud
   (the agent must use `-b 921600`). Subscribes `/cmd_vel` (Twist, real m/s, encoder PID, 300 ms watchdog),
@@ -111,6 +112,10 @@ A battery swap reboots the Pi. Laps do not autostart after a reboot (the dashboa
 - Dashboard with code upload, live LiDAR, arena view with obstacle cells, and live camera.
 - Camera at 10 fps finds the white lane paint and maps it to the board (about 0.7 in RMS
   to 6 ft). No false obstacles on the empty board.
+
+**Nov 17 evening (see `docs/aar/2026-11-17_board-runs-lidar-shim.md`):** after the LiDAR shim, 3 empty
+laps in 78.9 s with no SQUEEZE; with 3 cars (LiDAR only, `use_camera: false`) 3 laps in 103.5 s and
+106.8 s. The camera makes fake obstacles in the left lane, so it is off for now.
 
 **Not tested yet:**
 - Car avoidance on the real board with the current code (LiDAR + camera).
