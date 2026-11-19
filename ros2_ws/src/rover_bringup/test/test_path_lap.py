@@ -47,6 +47,26 @@ def test_unavoidable_car_is_skimmed_not_driven_through():
     assert beside < -0.10                            # pressed to the wall side, not ~0
 
 
+def test_start_waits_then_steers_around_a_car_past_the_opening():
+    """A car straight ahead of the pit opening (hit on every start on Nov 17): the rover first
+    stands still to map it, then the start leg picks a lane x clear of it and slows down."""
+    pl = PL.PathLap()
+    pose = (PL.START_X, 0.52, math.pi / 2)
+    pl.reset(pose)
+    car = np.array([[x, y] for x in np.arange(0.975, 1.066, 0.01) for y in np.arange(1.19, 1.32, 0.01)])
+    vx, _, _, state, _ = pl.step(pose, car)
+    assert state == 'START' and vx < 0.01            # waiting for the map
+    for _ in range(4):
+        pl.step(pose, car)
+    tx, car_y = pl._start_target(PL.START_X, 0.95)
+    assert tx < 0.975 - pl.p.half_wid - pl.p.car_clear + 1e-6   # rail side, body + margin clear
+    assert car_y is not None and abs(car_y - 1.19) < 0.02
+    # just out of the pit with the car 15 cm ahead and 20 cm to move sideways: nearly stopped
+    pl.v = 0.2
+    vx, vy, _, state, _ = pl.step((PL.START_X, 0.90, math.pi / 2), car)
+    assert state == 'START' and vy > 0.05 and pl.v < 0.2
+
+
 def test_speed_gain_learns_fast_motors():
     g = PL.SpeedGain(rate=0.2)
     pose = (0.9, 1.0, math.pi / 2)

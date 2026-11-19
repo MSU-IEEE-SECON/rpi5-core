@@ -43,12 +43,15 @@ class PathParams:
                                    # the rover graze the wall when a car pushed the plan to the edge;
                                    # above 2.3 cm the racing line itself breaks it (bottom-right corner)
     heading_tol: float = 0.14      # rad (~8 deg): walls must stay clear even this far off heading
+    heading_tol_straight: float = 0.05  # rad (~3 deg) on straights (real runs: within 2 deg); 8 deg
+                                   # there made a car near the rail look impassable on the wall side
     car_clear: float = 0.03        # wanted gap to cars
     max_offset: float = 0.17       # m sideways from the racing line, either way (walls limit it)
     offset_step: float = 0.01      # m offset resolution
     plan_ds: float = 0.05          # m between planned points
     horizon: float = 1.5           # m planned ahead
-    slope: float = 0.8             # max offset change per metre travelled
+    slope: float = 1.2             # max offset change per metre travelled. 0.8 was too flat to
+                                   # slip between two staggered cars (Nov 19); mecanum strafes fine
     w_centre: float = 30.0         # cost of being off the racing line (per m^2)
     w_smooth: float = 2.0          # cost of offset slope (per (m/m)^2)
     car_cost: float = 1000.0       # cost of a planned point inside the car_clear margin
@@ -59,6 +62,7 @@ class PathParams:
     hits: int = 3                  # scans a cell must be seen in to count as an obstacle
     obstacle_range: float = 1.6    # m: farther LiDAR points are too uncertain to map
     known_gap: float = 0.045       # m: points this close to known geometry are not obstacles
+    start_wait: float = 0.5        # s: stand still at the start so the LiDAR maps cars first
 
 
 def wrap(a):
@@ -155,6 +159,10 @@ class PathLap:
         self.g_idx = gi
         self.static_ok = np.zeros((len(self.gs), len(self.offsets)), bool)
         th = np.arctan2(self.T[gi, 1], self.T[gi, 0])
+        # full heading tolerance in and near corners (within 0.15 m of a curve), less on straights
+        near_curve = np.array([np.abs(self.K[(i + np.arange(-15, 16)) % len(self.K)]).max() > 1e-6
+                               for i in gi])
+        tol = np.where(near_curve, p.heading_tol, p.heading_tol_straight)
         for j, d in enumerate(self.offsets):
             cx = self.P[gi, 0] + d * self.N[gi, 0]
             cy = self.P[gi, 1] + d * self.N[gi, 1]
@@ -162,8 +170,8 @@ class PathLap:
             for k0 in range(0, len(gi), 16):
                 sl = slice(k0, k0 + 16)
                 # the real heading wanders a few degrees off the path: check that too
-                for dth in (-p.heading_tol, 0.0, p.heading_tol):
-                    hit[sl] |= _rect_hits(STATIC_PTS, cx[sl], cy[sl], th[sl] + dth,
+                for sgn in (-1.0, 0.0, 1.0):
+                    hit[sl] |= _rect_hits(STATIC_PTS, cx[sl], cy[sl], th[sl] + sgn * tol[sl],
                                           p.half_len + p.wall_clear, p.half_wid + p.wall_clear)
             self.static_ok[:, j] = ~hit
         # known geometry distance check for mapping (cars vs walls), 2 cm grid
@@ -185,6 +193,7 @@ class PathLap:
         # right-hand opening first, then join the racing line in the right lane
         self.start_leg = pose is not None and pose[1] < A.Y_SEP + A.T + 0.10
         self.start_x = START_X
+        self.start_t = 0.0
         if pose is not None and not self.start_leg:
             self.k = self._project(pose[0], pose[1], None)
 
@@ -321,11 +330,17 @@ class PathLap:
         lidar = (x + p.lidar_fwd * math.cos(th), y + p.lidar_fwd * math.sin(th))
         self._remember(np.asarray(obstacle_pts, float).reshape(-1, 2), lidar, pose)
         if self.start_leg:
-            if y > Y_BOT_LINE + 0.10:                 # out of the pit: join the racing line
+            tx, _ = self._start_target(x, y)
+            # out of the pit and lined up to miss any car ahead (or far enough): racing line
+            if (y > Y_BOT_LINE + 0.10 and abs(tx - x) < 0.02) or y > Y_BOT_LINE + 0.30:
                 self.start_leg = False
                 self.k = self._project(x, y, None)
+                # first plan starts where the rover really is (it may be well off the line to
+                # miss a car), not from the empty plan, which pulled it back toward the car
+                self.plan_d[:] = float((np.array([x, y]) - self.P[self.k]) @ self.N[self.k])
+                self.plan_s0 = self.s[self.k]
             else:
-                return self._start_step(pose, dt)
+                return self._start_step(pose, dt, tx)
 
         k_prev = self.k
         self.k = self._project(x, y, k_prev)
@@ -395,13 +410,49 @@ class PathLap:
                 'progress': round(self.progress, 2), 'obstacles': int((self.grid >= p.hits).sum())}
         return float(vx), float(vy), float(wz), state, info
 
-    def _start_step(self, pose, dt):
-        """Straight up out of the start box, centred in the right-hand pit opening."""
+    def _start_target(self, x, y):
+        """x to drive up the right lane at after leaving the start box: the one closest to the
+        opening's centre whose body misses every mapped car in the next 0.8 m (with car_clear if
+        there is room). A car just past the opening was hit on every start before (Nov 17): the
+        start leg drove straight at it and the planner took over 4 cm before it.
+        Returns (x, y of the nearest car in the way at the current x, or None)."""
+        p = self.p
+        o = self.obstacles()
+        o = o[(o[:, 1] > y - p.half_len) & (o[:, 1] < y + 0.8) & (o[:, 0] > A.RAIL_X)]
+        if not len(o):
+            return self.start_x, None
+        xs = np.arange(A.RAIL_X + A.RAIL_HALF + p.half_wid + p.wall_clear,
+                       A.X1 - p.half_wid - p.wall_clear + 1e-9, 0.005)
+        gap = np.min(np.abs(o[None, :, 0] - xs[:, None]), axis=1) - p.half_wid
+        tx = float(xs[np.argmax(gap)])                   # nothing clears it: the most room
+        for need in (p.car_clear, 0.0):
+            ok = gap >= need
+            if ok.any():
+                tx = float(xs[ok][np.argmin(np.abs(xs[ok] - self.start_x))])
+                break
+        ahead = o[np.abs(o[:, 0] - x) < p.half_wid + p.car_clear, 1]
+        return tx, (float(ahead.min()) if len(ahead) else None)
+
+    def _start_step(self, pose, dt, tx=None):
+        """Up out of the start box through the right-hand pit opening, then sideways to tx
+        (clear of any car ahead), slowing or stopping so the sideways move is done before it."""
         p = self.p
         x, y, th = pose
         dv = p.accel * dt
-        self.v = min(self.v + dv, p.speed)
-        err_x = self.start_x - x
+        self.start_t += dt
+        y_out = A.Y_SEP + A.T + p.half_len + 0.01         # body clear of the pit separator
+        tx = self.start_x if tx is None else tx
+        v_tgt = p.speed
+        if abs(tx - x) > 0.01:
+            v_tgt = p.squeeze_speed if y > y_out - 0.04 else p.speed
+            _, car_y = self._start_target(x, y)
+            if car_y is not None and y > y_out - 0.04:    # brakes in ~3 cm before the opening
+                room = car_y - p.half_len - p.car_clear - max(y, y_out) - 0.03
+                v_tgt = min(v_tgt, max(0.0, room) * p.max_strafe / abs(tx - x))
+        if self.start_t < p.start_wait:
+            v_tgt = 0.0
+        self.v = min(self.v + dv, v_tgt) if v_tgt > self.v else max(self.v - 2 * dv, v_tgt)
+        err_x = (tx if y > y_out else self.start_x) - x
         vb = np.array([max(-p.max_strafe, min(p.max_strafe, p.k_lat * err_x)), self.v])
         c, s = math.cos(th), math.sin(th)
         vx = c * vb[0] + s * vb[1]
