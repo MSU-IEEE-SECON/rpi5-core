@@ -31,7 +31,7 @@ stuck runs in the sim.
    (were 9 of 9 touching). Cars at 0.84 and 0.96 m still touch: about 1 cm of room, less than the
    tracking error. 0.90 m cannot be passed on either side.
 5. **Board run 5 (start fix, 3 cars, LiDAR only):** first start right (quality 0.92), drove out
-   and lined up. 3 laps, 41.1/34.8/36.1 s (114 s). No car at the exit this time. Bowen: "contacted
+   and lined up. 3 laps, 41.1/34.8/36.1 s (112 s from the second Triangle press; the first press was stopped after 0.9 s). No car at the exit this time. Bowen: "contacted
    the cars several times, but just barely". Plan time median 16.7 ms, max 34.6 ms.
    Cars: left lane wall side y 47 to 53 in (A), left lane rail side y 68 to 78 in (B), right lane
    wall side y 69 to 75 in. The worst body overlap with the map: 3.4 cm at (12, 64) in on lap 3, at
