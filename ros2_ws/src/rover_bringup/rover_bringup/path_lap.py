@@ -74,6 +74,11 @@ class PathParams:
     pit_park_y: float = A.Y_SEP + A.T - 21.5 * A.IN  # rover centre parked: middle of the 11 in bay
     pit_wait: float = 2.0          # s stopped in the bay
     pit_speed: float = 0.12        # m/s in the pit
+    # far-end turn with a car near it (Bowen's notebook SECON_End_Turn_Obstacle_Sim, Nov 20): the
+    # rounded turn swung the rear into a car on the wall side at the end of the right lane. With a
+    # car whose far end is within `end_turn_zone` of the rail end, pass it in the rail-side gap with
+    # the heading held, pivot once the whole turning circle is past it, then rejoin the line.
+    end_turn_zone: float = 0.30    # m; 0 = off
 
 
 def wrap(a):
@@ -205,7 +210,8 @@ class PathLap:
         self.start_leg = pose is not None and pose[1] < A.Y_SEP + A.T + 0.10
         self.start_x = START_X
         self.start_t = 0.0
-        self.pit = None               # waypoints left in the pit stop, while doing it
+        self.pit = None               # waypoints left (pit stop or far-end turn), while doing one
+        self.wp_mode = 'pit'
         self.pit_done = False
         if pose is not None and not self.start_leg:
             self.k = self._project(pose[0], pose[1], None)
@@ -378,9 +384,17 @@ class PathLap:
             self.pit = [(x, y_hold, D, 0), (x_in, y_hold, D, 0), (x_in, ya, D, 0), (bx, ya, D, 0),
                         (bx, p.pit_park_y, D, 1), (bx, ya, D, 0), (x_turn, ya, D, 0),
                         (x_turn, ya, U, 0), (START_X, ya, U, 0)]
+            self.wp_mode = 'pit'
             self.pit_v = self.v * self.T[self.k]           # board-frame velocity, ramped
             self.pit_t = 0.0
             return self._pit_step(pose, dt)
+        if p.end_turn_zone > 0 and self._leg(self.s[self.k]) == 0:
+            wps = self._end_turn(x, y)
+            if wps:
+                self.pit, self.wp_mode, self.wp_k = wps, 'turn', self.k
+                self.pit_v = self.v * self.T[self.k]
+                self.pit_t = 0.0
+                return self._pit_step(pose, dt)
         s_now = self.s[self.k]
         e = np.array([x, y]) - self.P[self.k]
         d_now = float(e @ self.N[self.k])
@@ -496,6 +510,39 @@ class PathLap:
         return float(vx), float(vy), float(wz), 'START', {'laps': 0, 'leg': 'start', 'offset': 0.0,
                                                           'progress': 0.0, 'obstacles': 0}
 
+    def _end_turn(self, x, y):
+        """Waypoints past a car at the far end of the right lane, or None (no such car, not close
+        yet, or no gap: then the planner squeezes past as before)."""
+        p = self.p
+        o = self.obstacles()
+        o = o[(o[:, 0] > A.RAIL_X + A.RAIL_HALF) & (o[:, 1] > y - p.half_len) & (o[:, 1] < A.Y_TOP)]
+        if not len(o) or o[:, 1].max() < A.RAIL_Y1 - p.end_turn_zone:
+            return None
+        bottom = float(o[:, 1].min())
+        top = max(float(o[:, 1].max()), bottom + 0.14)    # from below only its near end is seen
+        if bottom - (y + p.half_len) > 0.5:                # not close yet: keep driving the line
+            return None
+        xs = np.arange(A.RAIL_X + A.RAIL_HALF + p.half_wid + p.wall_clear,
+                       A.X1 - p.half_wid - p.wall_clear + 1e-9, 0.005)
+        gap = np.min(np.abs(o[None, :, 0] - xs[:, None]), axis=1) - p.half_wid
+        for need in (p.car_clear, 0.01):
+            ok = gap >= need
+            if ok.any():
+                break
+        else:
+            return None
+        xg = float(xs[ok][np.argmin(np.abs(xs[ok] - x))])
+        r = math.hypot(p.half_len, p.half_wid) + 0.02     # corner sweep when pivoting, + margin
+        dx = xg - (A.RAIL_X + A.RAIL_HALF)                # the sweep must miss the rail end too
+        y_turn = max(top + r, A.RAIL_Y1 + math.sqrt(max(0.0, r * r - dx * dx)))
+        y_turn = min(y_turn, A.Y_TOP - r + 0.01)
+        if y_turn <= y:
+            return None
+        U = math.pi / 2
+        y_side = max(y, min(y + 0.3, bottom - p.half_len - p.car_clear))   # sideways move done here
+        xp = min(xg, A.X1 - r)                            # past the car: off the wall to pivot
+        return [(xg, y_side, U, 0), (xg, y_turn, U, 0), (xp, y_turn, U, 0), (xp, y_turn, math.pi, 0)]
+
     def _pit_step(self, pose, dt):
         """Pit stop: straight moves between waypoints (x, y, heading, park), holding the heading;
         a waypoint with a new heading turns in place. Ends below the right-hand opening facing the
@@ -505,13 +552,23 @@ class PathLap:
         tx, ty, hd, park = self.pit[0]
         d = np.array([tx - x, ty - y])
         dist = float(np.hypot(*d))
-        state = 'PIT'
+        state = 'PIT' if self.wp_mode == 'pit' else 'TURN'
         if dist < 0.012 and np.hypot(*self.pit_v) < 0.03 and abs(wrap(hd - th)) < 0.05:
             if park and self.pit_t < p.pit_wait:
                 self.pit_t += dt                            # stopped in the bay
                 state = 'PIT_STOP'
             else:
                 self.pit.pop(0)
+                if not self.pit and self.wp_mode == 'turn':    # past the car, turned: the line again
+                    self.pit = None
+                    k0, self.k = self.wp_k, self._project(x, y, None)
+                    self.progress += (self.s[self.k] - self.s[k0]) % self.L
+                    self.plan_d[:] = float((np.array([x, y]) - self.P[self.k]) @ self.N[self.k])
+                    self.plan_s0 = self.s[self.k]
+                    self.v = 0.0
+                    return 0.0, 0.0, 0.0, 'TURN', {'laps': self.laps_done, 'leg': 1, 'offset': 0.0,
+                                                   'progress': round(self.progress, 2),
+                                                   'obstacles': int((self.grid >= p.hits).sum())}
                 if not self.pit:                            # below the right opening: drive out
                     self.pit, self.pit_done = None, True
                     # lap 2 ends at the pit (it replaces turn 2): lap 3 is a full lap from here
@@ -519,7 +576,7 @@ class PathLap:
                     self.laps_done = p.pit_after
                     self.start_leg, self.start_t, self.v = True, p.start_wait, 0.0
                     return self._start_step(pose, dt)
-        want = (d / dist * min(p.pit_speed, max(0.02, 1.5 * dist)) if dist > 0.004 and state == 'PIT'
+        want = (d / dist * min(p.pit_speed, max(0.02, 1.5 * dist)) if dist > 0.004 and state != 'PIT_STOP'
                 else np.zeros(2))
         dv = want - self.pit_v
         n = float(np.hypot(*dv))
@@ -530,7 +587,7 @@ class PathLap:
         vy = -s * self.pit_v[0] + c * self.pit_v[1]
         wz = max(-p.max_wz, min(p.max_wz, p.k_head * wrap(hd - th)))
         self.v = 0.0
-        return float(vx), float(vy), float(wz), state, {'laps': self.laps_done, 'leg': 'pit',
+        return float(vx), float(vy), float(wz), state, {'laps': self.laps_done, 'leg': self.wp_mode,
                                                         'offset': 0.0, 'progress': round(self.progress, 2),
                                                         'obstacles': int((self.grid >= p.hits).sum())}
 

@@ -153,3 +153,53 @@ session scratchpad (not committed).
 2. Print the whole obstacle map in the log, not just the first 200 cells.
 3. Phantom cells near the right wall (CLAUDE.md known issue): they caused the stall.
 
+---
+
+## Part 3: board run 7 (pit works), far-end turn with a car
+
+**Code on the board:** `0345cd2`. 3 cars.
+
+### What happened
+1. Run 7: **3 laps with the pit in 148.9 s** (lap 1 40 s, lap 2 with the pit 70 s, lap 3 39 s).
+   In through the left opening, 2 s in bay 2, out through the right opening. No stall.
+2. Bowen: at the far-end right turn (turn 1), the rear swung out and hit a car on the wall side at
+   the end of the right lane.
+3. Log: car mapped at x 38 to 45 in, y 70 to 79 in, with a smear up and left to y 85 in (likely
+   pushed). On all 3 laps the rover came up at x 0.82 m, drifted out to 0.96 to 0.98 m as it
+   started the turn (y 2.05 to 2.12 m), and stayed in SQUEEZE. The rail-side gap
+   (centre x 0.77 to 0.81 m) was there.
+
+### Why
+- **Likely (log + sim):** the plan can only shift the rounded racing line sideways. Near the
+  rail end that leaves no way to go straight past the car and then turn, so it squeezed through
+  the turn and the rear swung into the car.
+
+### Change (`path_lap.py`, after Bowen's notebook `SECON_End_Turn_Obstacle_Sim`)
+When a car's far end is within 0.30 m (`end_turn_zone`) of the rail end and the rover is within
+0.5 m of it in the right lane:
+1. Strafe to the gap nearest the rover (3 cm clear, or 1 cm if that's all there is).
+2. Drive up with the heading held at 90 deg until the whole pivot circle (corner reach 0.18 m +
+   2 cm) is past the car and the rail end. The car is taken as at least 14 cm long, because from
+   below only its near end is seen.
+3. Move off the wall if needed, pivot to 180 deg, and rejoin the line.
+
+`end_turn_zone: 0` turns it off. New test: `test_far_end_turn_passes_the_car_then_pivots`.
+
+### Sim
+| Bench | Runs | Car contact | Wall contacts | Time, median |
+|---|---|---|---|---|
+| One car at the far-end corner, motors lag 0.35 s, before | 36 | 12 runs | 0 | 84 s |
+| Same, after | 36 | 0 runs | 0 | 94 s |
+| 3 random cars + pit, maneuver off | 40 | med 22 / 222 steps | 0 | 129 / 134 s |
+| 3 random cars + pit, maneuver on | 40 | med 22 / 224 steps | 0 | 134 / 137 s |
+
+- The first version pivoted 15 cm from the right wall when the gap was on the wall side, and
+  clipped it (267 wall-contact steps over 40 runs). Fixed by moving off the wall first.
+- The worst localization error in the random-car bench went from 2.1 to 6.1 cm (one run).
+- Unit tests: 60 passed, 1 skipped, 1 failed (the old dashboard test).
+
+### Not tested
+- The maneuver on the board.
+- The same problem at the bottom-left turn (left lane into the bottom crossing) in laps 1 and 3.
+  The maneuver is only for the far-end right turn.
+

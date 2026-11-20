@@ -115,6 +115,31 @@ def test_start_leg_does_not_stall_below_the_opening():
     assert state != 'START'
 
 
+def test_far_end_turn_passes_the_car_then_pivots():
+    """Nov 20 (board run 7): a car on the wall side at the end of the right lane was hit by the
+    rear swinging out in the rounded turn. Now: pass it with the heading held, pivot past it."""
+    pl = PL.PathLap(PL.PathParams(pit_after=0))
+    pose = [A.LANE_R, 1.50, math.pi / 2]
+    pl.reset(tuple(pose))
+    pl.progress = 0.5
+    car = np.array([[x, y] for x in np.arange(1.03, 1.12, 0.01) for y in np.arange(1.86, 1.99, 0.01)])
+    for _ in range(4):
+        pl._remember(car, (A.LANE_R, 1.60))
+    seen = []
+    for _ in range(400):
+        vx, vy, wz, state, _ = pl.step(tuple(pose), np.zeros((0, 2)), 0.1)
+        seen.append(state)
+        if state == 'PATH' and 'TURN' in seen:
+            break
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        pose = [pose[0] + (c * vx - s * vy) * 0.1, pose[1] + (s * vx + c * vy) * 0.1, pose[2] + wz * 0.1]
+        assert not PL._rect_hits(car, np.array([pose[0]]), np.array([pose[1]]), np.array([pose[2]]),
+                                 pl.p.half_len, pl.p.half_wid)[0]
+    assert 'TURN' in seen and seen[-1] == 'PATH'
+    assert abs(PL.wrap(pose[2] - math.pi)) < 0.1              # turned onto the top crossing
+    assert pl._leg(pl.s[pl.k]) == 1
+
+
 def test_speed_gain_learns_fast_motors():
     g = PL.SpeedGain(rate=0.2)
     pose = (0.9, 1.0, math.pi / 2)
