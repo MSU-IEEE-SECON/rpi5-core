@@ -53,7 +53,8 @@ what to change, and next steps. Link the log files or commits it is based on.
 - **BNO055 IMU** on the ESP32. Not used directly by our code yet (see "Next steps").
 - **Logitech C270 USB webcam** at `/dev/video0` (YUYV; its MJPEG frames are broken). The Pi camera
   v2.3 (IMX219) is not set up.
-- **PS5 DualSense** paired to the Pi: Triangle = AUTO on/off, Circle or L1 = stop/manual.
+- **PS5 DualSense** paired to the Pi: Triangle = AUTO on/off, Circle or L1 = stop/manual,
+  D-pad left = start (or restart) laps (read by the dashboard; ignored while AUTO is on).
 - Rover: 10 in long x 10.2 in wide. LiDAR 1 in from the front, centred. Camera 3 in from the front,
   2 in right of centre, 5 in high, tilted about 22 degrees down.
 

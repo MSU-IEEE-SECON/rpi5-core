@@ -15,6 +15,7 @@ Started with `python3 -m rover_bringup.rover_dashboard` (not `ros2 run`) so that
 """
 import collections
 import io
+import struct
 import json
 import math
 import os
@@ -36,6 +37,51 @@ ACTIONS = {'lap': 'lap', 'start': 'hallway', 'stop': 'stop', 'restart': 'restart
            'look': 'look', 'snapshot': 'snapshot', 'mask': 'mask', 'calibrate': 'calibrate',
            'diag': 'diag', 'fwinfo': 'fwinfo', 'camcheck': 'camcheck', 'netcheck': 'netcheck', 'camshot': 'camshot', 'tagtest': 'tagtest',
            'camlive': 'camlive'}
+
+
+# ---- controller: D-pad left = start (or restart) laps -------------------------------
+# joy_node only runs inside the lap launch, so the dashboard (always running) reads the pad itself.
+JS_DEV = '/dev/input/js0'
+DPAD_X_AXIS = 6                # DualSense on Linux: 0/1 left stick, 2 L2, 3/4 right stick, 5 R2, 6/7 D-pad
+
+
+def dpad_left_presses(f, axis=DPAD_X_AXIS):
+    """Linux joystick events (8 bytes: time, value, type, number) -> yields once per D-pad left press."""
+    left = False
+    while True:
+        ev = f.read(8)
+        if len(ev) < 8:
+            return
+        _, value, kind, num = struct.unpack('IhBB', ev)
+        if kind & 0x02 and num == axis:            # axis event (0x80 = initial state)
+            now = value < -16000
+            if now and not left and not kind & 0x80:
+                yield
+            left = now
+
+
+def watch_dpad(model, log=print):
+    def restart_laps():
+        if model.enable:                           # AUTO on: never cut a run short by accident
+            log('D-pad left ignored: AUTO is on')
+            return
+        if model.proc is not None and model.proc.poll() is None:
+            model.run_action('stop')
+            t0 = time.monotonic()
+            while model.proc.poll() is None and time.monotonic() - t0 < 20:
+                time.sleep(0.2)
+        log('D-pad left: %s' % (model.run_action('lap')[1],))
+
+    def loop():
+        while True:
+            try:
+                with open(JS_DEV, 'rb', buffering=0) as f:
+                    for _ in dpad_left_presses(f):
+                        threading.Thread(target=restart_laps, daemon=True).start()
+            except OSError:
+                pass                               # no controller (yet), or it disconnected
+            time.sleep(2.0)
+    threading.Thread(target=loop, daemon=True).start()
 
 
 # ---- code upload (deploy from the browser) --------------------------------------------
@@ -546,6 +592,7 @@ def main(args=None):
         'dashboard_transport': 'shared memory + UDP' if os.environ.get('ROVER_DASHBOARD_SHM') == '1' else 'UDPv4 only',
     }
 
+    watch_dpad(model, lambda m: node.get_logger().info(m))
     serve(model)
     node.get_logger().info(f'dashboard on http://0.0.0.0:{PORT}  (laptop: http://192.168.137.50:{PORT})')
     try:
@@ -601,7 +648,7 @@ a{color:var(--acc)}
 <button id="estop" onclick="act('estop')">STOP</button>
 <h2>Drive</h2>
 <div class="grid">
-<button class="btn-main" onclick="act('lap')">Arena laps<small>right lane, then Y</small></button>
+<button class="btn-main" onclick="act('lap')">Arena laps<small>or D-pad left on the pad</small></button>
 <button onclick="act('start')">Hallway demo<small>archived mode</small></button>
 <button onclick="act('restart')">Restart<small>same mode again</small></button>
 <button onclick="act('stop')">Stop<small>shut the demo down</small></button>
