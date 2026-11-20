@@ -1,4 +1,4 @@
-# After Action Report: pit stop in bay 2 after lap 2 (sim only)
+# After Action Report: pit stop in bay 2 (sim, then board run 6 and redesign)
 
 **Date:** 2026-11-20  **Session:** Claude Code (desktop), laptop only. The Pi could not take new code
 today.  **Code version:** `e66d1cf` + this report's commit
@@ -86,3 +86,70 @@ bay, then finishes lap 3, with no wall contact and no new car contact.
 
 Baseline: Bowen's notebook (not committed; it is his file in Downloads). Sim outputs are in the
 session scratchpad (not committed).
+
+---
+
+## Part 2 (same day): board run 6, then the pit redesign
+
+**Code on the board:** `7a6c6ae` (part 1 pit + D-pad left starts laps). Empty board.
+
+### What happened
+1. Run 6: first start right (quality 0.84). Laps 1 and 2 normal. At the end of lap 2 the rover
+   backed into the pit through the right opening, went to bay 2 and stopped 2 s at
+   (0.61, 0.19) m, heading 94 deg, then came back to the opening and started the start leg.
+2. **Lap 3 never started.** The start leg stopped at (1.02, 0.86) m with zero speed for 30 s,
+   until Bowen stopped it ("DISABLED (laps done: 2)").
+3. Bowen: it entered the pit backwards and from the wrong side. It should go into the pit
+   instead of turn 2 of lap 2 (turn 1 = far end, turn 2 = pit end), on the side away from the
+   start box. The left opening is clear: the 45 deg board in our map is not there.
+
+### Why
+- **Confirmed (log + offline replay): lap 3 stall.** The start leg only strafes once the body is
+  out of the pit (y > 0.867 m), but it stopped below that line when a mapped car left no room.
+  So it could neither strafe nor go on. A mapped cell within about 1.5 in of the right wall
+  just above the opening is enough. The log prints only the first 200 of the 220 map cells (sorted
+  by x), so the cells near the right wall are not in it. Replaying the stall with such a cell: the
+  old code stops at (1.02, 0.85) m, the same as the board.
+- **Confirmed:** the backwards entry came from the corner board in the map. With the board in the
+  map, the left opening was shut, so part 1 used the right opening.
+
+### Change
+- `arena.py`: the 45 deg corner board is out of the map (Bowen: the left opening is clear).
+- `path_lap.py` pit, notebook sequence:
+  1. Lap 2, left lane, heading down, with the front below the rail end (no car can be ahead).
+  2. Straight down until the body is below the car zone, strafe to the left opening (x 8 in),
+     and drive in nose first to the aisle (10 in into the pit).
+  3. Strafe to bay 2 and drive in. Stop 2 s.
+  4. Reverse to the aisle, strafe right, and pivot 180 deg 0.07 m from the right wall's reach.
+  5. Strafe to the right opening, then the start leg drives out.
+
+  Lap 2 counts as done at the pit, so lap 3 is a full lap from the exit.
+- `path_lap.py` start leg: brakes for a car only once it can strafe, so it no longer stalls below
+  the opening. New test: `test_start_leg_does_not_stall_below_the_opening`.
+
+### Sim results (left entry, right exit)
+
+| Bench | Runs | Finished | Bay 2 stops | Body in bay (min) | Wall contacts | Car steps, median (passable / not) | Time, median |
+|---|---|---|---|---|---|---|---|
+| Empty board | 16 | 16 | 16 | 100% | 0 | 0 | 103 s |
+| 3 random cars, pit | 40 | 40 | 40 | 91% | 0 | 22 / 222 | 129 / 134 s |
+| 3 random cars, no pit (board out of map) | 40 | 40 | - | - | 0 | 26 / 236 | 102 / 109 s |
+| One car above the right opening | 18 | 18 | 18 | 91% | 0 | 2 runs with 1 step | - |
+
+- The sim trace crosses the separator line at x 0.20 m going in and 1.02 m going out.
+- The worst localization error is 2.1 cm. The 15.1 cm of part 1 (seed 15) is gone with the board
+  out of the map.
+- Unit tests: 59 passed, 1 skipped, 1 failed (the old dashboard test).
+
+### Not tested
+- The new pit on the board.
+- Localization while facing the pit end wall. In the bay the LiDAR is about 6 cm from the wall,
+  so only beams 58 to 75 deg off centre are past the 0.12 m minimum range. They see the end wall
+  only, so x comes from odometry while parked.
+- The real pit layout (aisle and bay positions are still from the notebook).
+
+### Next steps
+1. Board run, empty board: watch the left entry (2 in spare each side), the park, and the pivot.
+2. Print the whole obstacle map in the log, not just the first 200 cells.
+3. Phantom cells near the right wall (CLAUDE.md known issue): they caused the stall.
+

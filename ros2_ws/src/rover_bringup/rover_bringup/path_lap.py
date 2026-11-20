@@ -63,14 +63,14 @@ class PathParams:
     obstacle_range: float = 1.6    # m: farther LiDAR points are too uncertain to map
     known_gap: float = 0.045       # m: points this close to known geometry are not obstacles
     start_wait: float = 0.5        # s: stand still at the start so the LiDAR maps cars first
-    # pit stop (Bowen's notebook SECON_Pit_Stop_Navigation, Nov 20): after `pit_after` laps,
-    # back down through the right-hand opening (the left one is closed by the corner board),
-    # then straight to the bay (bays are painted, nothing to go around), wait, come back to the
-    # opening and drive out like the start. Bay from the notebook (inches into the pit from the
-    # separator), NOT measured on the board.
-    pit_after: int = 2             # laps before the pit stop; 0 = no pit stop
+    # pit stop (Bowen's notebook SECON_Pit_Stop_Navigation, Nov 20): in lap `pit_after`, instead
+    # of turn 2 (bottom left), drive forward into the pit through the LEFT opening, strafe along
+    # the aisle, drive into the bay, wait, reverse to the aisle, strafe right, pivot 180 deg and
+    # drive out through the right (start-box) opening like the start, for the last lap.
+    # Aisle and bay from the notebook (inches into the pit from the separator), NOT measured.
+    pit_after: int = 2             # pit stop in this lap (lap 2), in place of turn 2; 0 = none
     pit_bay_x: float = 24 * A.IN   # bay centre: pit 1/2/3 = 8/24/40 in from the left wall
-    pit_clear_y: float = A.Y_SEP - 0.147           # rover centre with the body 2 cm below the separator
+    pit_aisle_y: float = A.Y_SEP + A.T - 10 * A.IN   # rover centre while strafing in the pit
     pit_park_y: float = A.Y_SEP + A.T - 21.5 * A.IN  # rover centre parked: middle of the 11 in bay
     pit_wait: float = 2.0          # s stopped in the bay
     pit_speed: float = 0.12        # m/s in the pit
@@ -365,13 +365,19 @@ class PathLap:
                 ds -= self.L                                    # moved backwards a bit
             self.progress += ds
             self.laps_done = max(self.laps_done, int(self.progress // self.L))
-        if (0 < p.pit_after < p.laps and not self.pit_done
-                and self.progress >= p.pit_after * self.L):
-            # lap done in the right lane, heading up, below any car (cars sit above the rail
-            # end): straight back to the crossing, across to the opening, then into the pit
-            yc = p.pit_clear_y
-            self.pit = [(x, Y_BOT_LINE, 0), (START_X, Y_BOT_LINE, 0), (START_X, yc, 0),
-                        (p.pit_bay_x, p.pit_park_y, 1), (START_X, yc, 0)]
+        if (0 < p.pit_after <= p.laps and not self.pit_done and self.laps_done == p.pit_after - 1
+                and self._leg(self.s[self.k]) == 2 and y < A.RAIL_Y0 + p.half_len - 0.01):
+            # left lane, heading down, the front already below the rail end: cars sit above it,
+            # so nothing is ahead. Straight down until the whole body is below them too, across
+            # to the left opening, then in nose first (notebook sequence).
+            D, U = -math.pi / 2, math.pi / 2
+            x_in = (A.X0 + A.SEP_X0) / 2                  # middle of the left opening
+            y_hold = A.RAIL_Y0 - p.half_len - p.car_clear
+            ya, bx = p.pit_aisle_y, p.pit_bay_x
+            x_turn = A.X1 - math.hypot(p.half_len, p.half_wid) - 0.065  # pivot clear of the wall
+            self.pit = [(x, y_hold, D, 0), (x_in, y_hold, D, 0), (x_in, ya, D, 0), (bx, ya, D, 0),
+                        (bx, p.pit_park_y, D, 1), (bx, ya, D, 0), (x_turn, ya, D, 0),
+                        (x_turn, ya, U, 0), (START_X, ya, U, 0)]
             self.pit_v = self.v * self.T[self.k]           # board-frame velocity, ramped
             self.pit_t = 0.0
             return self._pit_step(pose, dt)
@@ -471,8 +477,10 @@ class PathLap:
         if abs(tx - x) > 0.01:
             v_tgt = p.squeeze_speed if y > y_out - 0.04 else p.speed
             _, car_y = self._start_target(x, y)
-            if car_y is not None and y > y_out - 0.04:    # brakes in ~3 cm before the opening
-                room = car_y - p.half_len - p.car_clear - max(y, y_out) - 0.03
+            # brake for the car only once the body is out and can strafe: stopping below y_out
+            # (Nov 20, after the pit) waited forever, as the sideways move never started there
+            if car_y is not None and y > y_out:
+                room = car_y - p.half_len - p.car_clear - y - 0.03
                 v_tgt = min(v_tgt, max(0.0, room) * p.max_strafe / abs(tx - x))
         if self.start_t < p.start_wait:
             v_tgt = 0.0
@@ -489,23 +497,26 @@ class PathLap:
                                                           'progress': 0.0, 'obstacles': 0}
 
     def _pit_step(self, pose, dt):
-        """Pit stop: straight moves between waypoints, heading held at 90 deg (LiDAR toward the
-        course, as in the start box), so no pivot. Ends at the opening below the separator and
-        hands over to the start leg, which drives out and joins the racing line for the last lap."""
+        """Pit stop: straight moves between waypoints (x, y, heading, park), holding the heading;
+        a waypoint with a new heading turns in place. Ends below the right-hand opening facing the
+        course and hands over to the start leg, which drives out and joins the racing line."""
         p = self.p
         x, y, th = pose
-        tx, ty, park = self.pit[0]
+        tx, ty, hd, park = self.pit[0]
         d = np.array([tx - x, ty - y])
         dist = float(np.hypot(*d))
         state = 'PIT'
-        if dist < 0.012 and np.hypot(*self.pit_v) < 0.03:
+        if dist < 0.012 and np.hypot(*self.pit_v) < 0.03 and abs(wrap(hd - th)) < 0.05:
             if park and self.pit_t < p.pit_wait:
                 self.pit_t += dt                            # stopped in the bay
                 state = 'PIT_STOP'
             else:
                 self.pit.pop(0)
-                if not self.pit:                            # back at the opening: drive out
+                if not self.pit:                            # below the right opening: drive out
                     self.pit, self.pit_done = None, True
+                    # lap 2 ends at the pit (it replaces turn 2): lap 3 is a full lap from here
+                    self.progress = p.pit_after * self.L
+                    self.laps_done = p.pit_after
                     self.start_leg, self.start_t, self.v = True, p.start_wait, 0.0
                     return self._start_step(pose, dt)
         want = (d / dist * min(p.pit_speed, max(0.02, 1.5 * dist)) if dist > 0.004 and state == 'PIT'
@@ -517,7 +528,7 @@ class PathLap:
         c, s = math.cos(th), math.sin(th)
         vx = c * self.pit_v[0] + s * self.pit_v[1]
         vy = -s * self.pit_v[0] + c * self.pit_v[1]
-        wz = max(-p.max_wz, min(p.max_wz, p.k_head * wrap(math.pi / 2 - th)))
+        wz = max(-p.max_wz, min(p.max_wz, p.k_head * wrap(hd - th)))
         self.v = 0.0
         return float(vx), float(vy), float(wz), state, {'laps': self.laps_done, 'leg': 'pit',
                                                         'offset': 0.0, 'progress': round(self.progress, 2),

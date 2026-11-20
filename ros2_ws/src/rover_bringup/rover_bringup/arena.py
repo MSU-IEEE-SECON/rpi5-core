@@ -43,10 +43,10 @@ WALLS = [
     (SEP_X0, Y_SEP + T, SEP_X1, Y_SEP + T),          # separator piece, course side
     (SEP_X0, Y_SEP, SEP_X0, Y_SEP + T), (SEP_X1, Y_SEP, SEP_X1, Y_SEP + T),
 ]
-# 45-degree board in the bottom-left corner of the course, from the left wall down to the
-# separator's left end. Not in the manual drawing as a wall; measured from a LiDAR
-# snapshot on the real board (Nov 13, +-1 in). It closes the left pit opening.
-CHAMFERS = [(X0, 40.3 * IN, 15.0 * IN, 26.5 * IN)]
+# A 45-degree board in the bottom-left corner (left wall at 40.3 in down to the separator's
+# left end) was put here from a LiDAR snapshot on Nov 13. Bowen, Nov 20: the left pit opening
+# is clear (it is the pit entrance), so the board is out of the map.
+CHAMFERS = []
 WALLS = WALLS + CHAMFERS
 # Known obstacles the LiDAR can NOT see -> fed to the planner as virtual points.
 RAIL = [(RAIL_X - RAIL_HALF, RAIL_Y0, RAIL_X - RAIL_HALF, RAIL_Y1),
@@ -80,7 +80,7 @@ def sample_segments(segs, step=0.02):
 
 RAIL_PTS = sample_segments(RAIL)
 FENCE_PTS = sample_segments(PIT_FENCE)
-CHAMFER_PTS = sample_segments(CHAMFERS)
+CHAMFER_PTS = np.zeros((0, 2))
 
 
 class Localizer:

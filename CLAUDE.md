@@ -140,6 +140,7 @@ laps in 78.9 s with no SQUEEZE; with 3 cars (LiDAR only, `use_camera: false`) 3 
 5. AprilTags (tag41h12, 68 mm, IDs 1-3) once they are on the board. `dt_apriltags` is vendored and works
    on the Pi (0.4 s per 640x480 frame). Then the pit stop and parking.
 
-**Nov 20 (sim only, see `docs/aar/2026-11-20_pit-stop-sim.md`):** pit stop in bay 2 after lap 2
-(`path_pit_after`, `path_pit_bay_x` in `lap.yaml`). In and out through the right opening, heading held,
-no pivot. Not on the board yet. The pit layout is from Bowen's notebook and is not measured.
+**Nov 20 (see `docs/aar/2026-11-20_pit-stop-sim.md`):** pit stop in bay 2 in lap 2, in place of turn 2
+(`path_pit_after`, `path_pit_bay_x` in `lap.yaml`): in nose first through the LEFT opening, 2 s in the bay,
+pivot, out through the right opening for lap 3. The 45 deg corner board is out of the map (Bowen: the
+left opening is clear). Sim only so far; the pit layout is from Bowen's notebook and is not measured.

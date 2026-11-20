@@ -67,15 +67,15 @@ def test_start_waits_then_steers_around_a_car_past_the_opening():
     assert state == 'START' and vy > 0.05 and pl.v < 0.2
 
 
-def test_pit_stop_after_lap_two_parks_in_bay_two_and_rejoins():
-    """Notebook sequence (Nov 20), backed in through the right-hand opening: after lap 2 the rover
-    goes into the pit, stops in bay 2 for 2 s with its heading held, and comes out for lap 3."""
+def test_pit_stop_in_lap_two_enters_left_parks_in_bay_two_and_exits_right():
+    """Notebook sequence (Nov 20): in lap 2, instead of turn 2, in nose first through the left
+    opening, 2 s in bay 2, pivot, out through the right opening for lap 3."""
     pl = PL.PathLap()
-    pose = [A.LANE_R, 1.05, math.pi / 2]
+    pose = [A.LANE_L, 1.40, -math.pi / 2]
     pl.reset(tuple(pose))
-    pl.progress = 2 * pl.L - 0.005                   # just before the end of lap 2
-    seen, stopped, parked = [], 0.0, None
-    for _ in range(1500):
+    pl.progress = 1.5 * pl.L                          # in lap 2, coming down the left lane
+    seen, stopped, parked, cross = [], 0.0, None, []
+    for _ in range(2000):
         vx, vy, wz, state, _ = pl.step(tuple(pose), np.zeros((0, 2)), 0.1)
         seen.append(state)
         if state == 'PIT_STOP':
@@ -84,13 +84,35 @@ def test_pit_stop_after_lap_two_parks_in_bay_two_and_rejoins():
         if state == 'PATH' and 'PIT_STOP' in seen:
             break
         c, s = math.cos(pose[2]), math.sin(pose[2])          # ideal motion
-        pose = [pose[0] + (c * vx - s * vy) * 0.1, pose[1] + (s * vx + c * vy) * 0.1, pose[2] + wz * 0.1]
+        new = [pose[0] + (c * vx - s * vy) * 0.1, pose[1] + (s * vx + c * vy) * 0.1, pose[2] + wz * 0.1]
+        if (pose[1] - A.Y_SEP) * (new[1] - A.Y_SEP) <= 0:
+            cross.append(round(new[0], 2))                   # x where it crosses the separator line
+        pose = new
     runs = [st for i, st in enumerate(seen) if i == 0 or st != seen[i - 1]]
     assert runs == ['PATH', 'PIT', 'PIT_STOP', 'PIT', 'START', 'PATH']
+    assert cross[0] < A.SEP_X0 and cross[-1] > A.SEP_X1          # in on the left, out on the right
     assert stopped >= pl.p.pit_wait - 1e-6
     assert abs(parked[0] - 24 * A.IN) < 0.012 and abs(parked[1] - pl.p.pit_park_y) < 0.012
-    assert abs(parked[2] - math.pi / 2) < 0.03
+    assert abs(PL.wrap(parked[2] + math.pi / 2)) < 0.05         # nose into the bay
     assert pl.laps_done == 2 and pl.pit_done
+
+
+def test_start_leg_does_not_stall_below_the_opening():
+    """Nov 20, after the pit: map cells near the right wall just above the opening left no room,
+    and the start leg stopped below the opening, where it can't strafe, for good."""
+    pl = PL.PathLap()
+    pl.reset((PL.START_X, 0.56, math.pi / 2))
+    pl.start_t = 1.0
+    car = np.array([[x, y] for x in np.arange(1.13, 1.18, 0.01) for y in np.arange(1.00, 1.06, 0.01)])
+    for _ in range(4):
+        pl._remember(car, (1.02, 0.95))
+    pose = [PL.START_X, 0.56, math.pi / 2]
+    for _ in range(100):
+        vx, vy, _, state, _ = pl.step(tuple(pose), np.zeros((0, 2)), 0.1)
+        if state != 'START':
+            break
+        pose = [pose[0] - vy * 0.1, pose[1] + vx * 0.1, pose[2]]
+    assert state != 'START'
 
 
 def test_speed_gain_learns_fast_motors():
