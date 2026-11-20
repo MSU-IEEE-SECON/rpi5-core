@@ -67,6 +67,32 @@ def test_start_waits_then_steers_around_a_car_past_the_opening():
     assert state == 'START' and vy > 0.05 and pl.v < 0.2
 
 
+def test_pit_stop_after_lap_two_parks_in_bay_two_and_rejoins():
+    """Notebook sequence (Nov 20), backed in through the right-hand opening: after lap 2 the rover
+    goes into the pit, stops in bay 2 for 2 s with its heading held, and comes out for lap 3."""
+    pl = PL.PathLap()
+    pose = [A.LANE_R, 1.05, math.pi / 2]
+    pl.reset(tuple(pose))
+    pl.progress = 2 * pl.L - 0.005                   # just before the end of lap 2
+    seen, stopped, parked = [], 0.0, None
+    for _ in range(1500):
+        vx, vy, wz, state, _ = pl.step(tuple(pose), np.zeros((0, 2)), 0.1)
+        seen.append(state)
+        if state == 'PIT_STOP':
+            stopped += 0.1
+            parked = tuple(pose)
+        if state == 'PATH' and 'PIT_STOP' in seen:
+            break
+        c, s = math.cos(pose[2]), math.sin(pose[2])          # ideal motion
+        pose = [pose[0] + (c * vx - s * vy) * 0.1, pose[1] + (s * vx + c * vy) * 0.1, pose[2] + wz * 0.1]
+    runs = [st for i, st in enumerate(seen) if i == 0 or st != seen[i - 1]]
+    assert runs == ['PATH', 'PIT', 'PIT_STOP', 'PIT', 'START', 'PATH']
+    assert stopped >= pl.p.pit_wait - 1e-6
+    assert abs(parked[0] - 24 * A.IN) < 0.012 and abs(parked[1] - pl.p.pit_park_y) < 0.012
+    assert abs(parked[2] - math.pi / 2) < 0.03
+    assert pl.laps_done == 2 and pl.pit_done
+
+
 def test_speed_gain_learns_fast_motors():
     g = PL.SpeedGain(rate=0.2)
     pose = (0.9, 1.0, math.pi / 2)

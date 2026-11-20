@@ -63,11 +63,20 @@ def passable(car, need=2 * BODY_HW + 0.024):
 
 
 def pit_dividers():
-    # rough: the 1x1 dividers between the pit boxes (seen through the openings)
-    segs = []
-    for xin in (6.5, 18.5, 21.5, 33.5):
-        segs.append((xin * IN, A.T, xin * IN, A.T + 12 * IN))
-    return segs
+    # pit bays are painted, not walled (Bowen's pit notebook, Nov 20). The old guess here put
+    # 1x1 dividers at 18.5 and 21.5 in, inside bay 2.
+    return []
+
+
+def bay_fraction(pose, bay_x, n=11):
+    """Fraction of the body inside a bay (10.4 x 11 in, 1.75 to 12.75 in from the pit end wall face)."""
+    x, y, th = pose
+    c, s = math.cos(th), math.sin(th)
+    u, v = np.meshgrid((np.arange(n) + 0.5) / n * 2 * BODY_HL - BODY_HL,
+                       (np.arange(n) + 0.5) / n * 2 * BODY_HW - BODY_HW)
+    px, py = x + c * u - s * v, y + s * u + c * v
+    y0 = A.Y_SEP + A.T - 27 * IN
+    return float(((np.abs(px - bay_x) <= 5.2 * IN) & (py >= y0) & (py <= y0 + 11 * IN)).mean())
 
 
 def ray_cast(ox, oy, angles, segs, max_r=12.0):
@@ -147,6 +156,7 @@ def run(seed=0, noise=0.01, gain=None, params=None, plot=None, verbose=False, ti
     result = 'TIMEOUT'
     contacts = 0
     car_contacts = 0
+    pit_steps, pit_frac = 0, 1.0
     while t < time_limit:
         lx = pose[0] + LIDAR_FWD * math.cos(pose[2])
         ly = pose[1] + LIDAR_FWD * math.sin(pose[2])
@@ -173,6 +183,9 @@ def run(seed=0, noise=0.01, gain=None, params=None, plot=None, verbose=False, ti
         est_err.append(math.hypot(centre[0] - pose[0], centre[1] - pose[1]))
         vx, vy, wz, state, info = planner.step(centre, world)
         states[state] = states.get(state, 0) + 1
+        if state == 'PIT_STOP':
+            pit_steps += 1
+            pit_frac = min(pit_frac, bay_fraction(pose, planner.p.pit_bay_x))
         cmd = (vx, vy, wz)
         if adapt:
             vx, vy, wz = sg.scale(cmd)      # what is actually sent to the motors
@@ -203,7 +216,7 @@ def run(seed=0, noise=0.01, gain=None, params=None, plot=None, verbose=False, ti
                 break
         if not left_pit and pose[1] - BODY_HL > A.Y_SEP + A.T:
             left_pit = True                  # out of the start box: from now on the pit is off limits
-        if left_pit and in_pit(pose):
+        if left_pit and in_pit(pose) and state not in ('PIT', 'PIT_STOP', 'START'):
             result = 'PIT'
             break
         t += dt
@@ -212,7 +225,8 @@ def run(seed=0, noise=0.01, gain=None, params=None, plot=None, verbose=False, ti
            'learned_gain': (round(sg.t, 2), round(sg.r, 2)) if adapt else None,
            'passable': all(passable(c) for c in cars),
            'accel_p95': round(float(np.percentile(jerk, 95)), 2) if jerk else 0,
-           'states': states}
+           'states': states, 'pit_s': round(pit_steps * dt, 1),
+           'pit_bay': round(pit_frac, 2) if pit_steps else None}
     if plot:
         draw(plot, trace, cars, out)
     if verbose:
@@ -233,7 +247,7 @@ def draw(path, trace, cars, out):
         xs = [s[0] for s in c] + [c[0][0]]
         ys = [s[1] for s in c] + [c[0][1]]
         ax.fill(xs, ys, color='tab:orange')
-    colors = {'PATH': 'tab:blue', 'BLOCKED': 'k', 'GOTO': 'tab:blue', 'FOLLOW': 'tab:green', 'TURN': 'tab:purple', 'LEAVE': 'tab:green',
+    colors = {'PIT': 'tab:cyan', 'PIT_STOP': 'm', 'START': 'tab:olive', 'PATH': 'tab:blue', 'BLOCKED': 'k', 'GOTO': 'tab:blue', 'FOLLOW': 'tab:green', 'TURN': 'tab:purple', 'LEAVE': 'tab:green',
               'CORNER': 'tab:purple', 'SQUEEZE': 'tab:red'}
     for st in colors:
         P = [(x, y) for x, y, s in trace if s == st]

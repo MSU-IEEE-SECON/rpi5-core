@@ -25,3 +25,7 @@ lap_driver:
     path_car_clear: 0.03     # gap it tries to keep from cars
     # --- camera ---
     use_camera: false        # TEST Nov 17: camera cars off, to check if it made the fake obstacles
+    # --- pit stop (Nov 20, sim only so far) ---
+    path_pit_after: 2        # pit stop after lap 2; 0 = no pit stop
+    path_pit_bay_x: 0.6096   # bay centre x: pit 1 = 0.2032, pit 2 = 0.6096, pit 3 = 1.016 (8/24/40 in)
+    path_pit_wait: 2.0       # s stopped in the bay

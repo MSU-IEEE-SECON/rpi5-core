@@ -7,7 +7,8 @@ Place the rover in the RIGHT lane (rail on its left, outer wall on its right),
 roughly facing up the lane, anywhere from the bottom crossing to mid-lane.
 Press Y: it finds itself on the arena from the walls (~0.2 s), then drives
 counter-clockwise laps around the center rail, steering around cars (Bug2),
-never entering the pit, and stops after `laps` laps. B / a stick = manual.
+with a pit stop in the assigned bay after `path_pit_after` laps (path planner), and stops
+after `laps` laps. B / a stick = manual.
 
 It stops (LOST) if the walls stop matching the map for ~1 s.
 """
