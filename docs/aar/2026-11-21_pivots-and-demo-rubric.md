@@ -252,3 +252,79 @@ it backed into car B.
 - 9a383c2 on the rover. The sim's dead band and lag are guesses at the real motors.
 - My bench counted every car-margin check twice until a fix in this session. The "runs with any"
   counts were not affected.
+
+---
+
+# Part 4: car layouts on 9a383c2 (8 AUTO runs) and the fix (264e250)
+
+**Log:** `demo.log` with 8 AUTO runs on 9a383c2. Car positions are from each run's obstacle map
+(1-in cells, the faces the LiDAR saw), in inches from the left wall and the bottom wall.
+
+## 1. Planned
+Try different car layouts on 9a383c2 (Bowen: "some worked").
+
+## 2. What happened
+
+| Run | Cars, mapped (x, y in) | Result |
+|---|---|---|
+| 1 | left wall low (4-10, 47-54); left rail far (16-21, 71-77); right wall far (38-44, 71-77) | done, 108 s |
+| 2 | left wall far (6-12, 73-80); left rail near (17-21, 43-48); right wall near (40-44, 42-49) | done, 113 s |
+| 3, 4 | left rail far (16-21, 74-80); left rail near (17-21, 44-48); right rail near (27-33, 43-49) | done, 102 s and 103 s |
+| 5, 6 | left wall far (5-11, 73-81); left middle near (12-18, 45-51); right rail far (27-33, 73-78) | stopped by hand at about 20 s |
+| 7 | left wall far (3-9, 71-78); left middle near (13-19, 43-51); right rail far (27-33, 73-80) | done, 109 s |
+| 8 | left wall far (4-9, 71-78); right rail far (27-32, 73-79); right wall near (39-44, 45-52) | stopped by hand in lap 2 |
+
+- All three stops were at the top of the left lane, just after the top-left pivot.
+- In each, the match quality fell from about 0.9 to 0.44-0.66. The pose jumped up to 4 in
+  sideways within a second (run 5: x 16.1 → 20.5 → 16.5 in), and the rover strafed to follow it.
+- The heading estimate drifted 25 deg while the planner commanded a turn the other way.
+- The LOST lines after DONE in runs 2-4 are the rover being picked up while AUTO was still on.
+
+## 3. Why
+- **Every failing run had a car by the left wall at the far end AND a car by the rail in the right
+  lane at the far end.** Runs 1-4 never had both.
+- Facing down the left lane from the top-left corner, the rover fixes its x from the left wall and
+  from the right wall beyond the rail. The rail is invisible to the LiDAR.
+- Those two cars hide parts of both walls. Their inner faces are flat, parallel to the walls, and
+  8-10 in in front of them, so the wall matching took car faces for walls. *(This is inferred from
+  the log; not confirmed with raw scans.)*
+- Run 7 had the same two cars and finished. That car was about 2 in closer to the wall, and the
+  rover drove through at 0.25 m/s instead of squeezing at 0.09 m/s.
+- Layout 5/6 is also very tight on its own. In the sim it is within 0.5 in of two cars in every run:
+  1.2 in past the left-wall car, then across to pass the middle car on the wall side.
+- **Found by the bench, separate from the board runs:** leaving the start box, the start leg asked
+  for 0.03 m/s sideways when 1-2 cm off its lane position. That is below the dead band, and it held
+  forward speed at 0. One random-car run stalled for 140 s.
+
+## 4. Keep doing
+- Read each run's obstacle map as the car layout. It gives the layouts without anyone noting them.
+
+## 5. Change (done in 264e250)
+- LiDAR points within 3 cm of mapped car cells are left out of the wall matching and the
+  relocalization search (`PathLap.not_cars`), in lap_driver and in the sim.
+- Start leg: it strafes at 0.08 m/s or more when more than 2 cm off its lane position, and counts
+  within 2 cm as there.
+
+**Sim results (dead band 0.06 m/s):**
+
+| Bench | Result |
+|---|---|
+| Far-corner car, 36 runs | 0 car touches, 0 wall contacts |
+| Car-B layout, 20 runs | 20 OK; car B never within 0.5 in; car A touched in 1 run (9 steps) |
+| Layout 5/6, 12 runs | 12 OK; no touches; within 0.5 in of two cars in every run |
+| Empty board, 16 runs | 16 OK |
+| Random cars, 40 runs | 40 OK, 0 wall contacts |
+
+Unit tests: 70 passed.
+
+## 6. Next steps
+1. Run layouts 5/6 and 8 again on 264e250. (Bowen)
+2. Before that, if possible: rover at the top-left pivot spot facing down, with layout 5's cars,
+   then dashboard **Snapshot**. That checks the wall matching on real scans, with and without the
+   change. (Bowen, then Claude)
+3. Draw the legal car zones on the board map, and check them against Game Manual Fig. 3.2.1. The
+   zone description in `docs/07_arena.md` doesn't add up: 2 + 16 + 2 in is less than the 22.9 in lane. (Claude)
+
+## 7. Not tested
+- 264e250 on the rover. The sim can't reproduce the localization jumps (box cars, clean LiDAR), so
+  the fix for runs 5, 6 and 8 is not yet confirmed.
