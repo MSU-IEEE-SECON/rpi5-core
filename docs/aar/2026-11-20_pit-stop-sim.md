@@ -231,3 +231,43 @@ much of the body is in the bay at the finish (`end_bay`).
 - On the board. The commit isn't deployed yet: Ethernet was unplugged.
 - Whether the lap timer stops at the start line or at the finish in the bay. The rules don't say,
   so check the Game Manual.
+
+## Part 5: board run 10 (3862880, 3 cars)
+
+Log: `demo.log` pulled after the run (2343 lines). Before the run the ESP32 had dropped off
+USB (`/dev/esp32` missing after the deploy and after a reseat). It came back after a Pi reboot.
+
+### What happened
+- 3 laps with the pit stop, finished parked in bay 2: x 0.61 m, y 0.19–0.20 m, heading -90 deg.
+- **177.4 s** from AUTO to DONE: under the 3:00 limit, over the 2:45 bonus.
+  - Lap 1: 42 s.
+  - Lap 2 with the pit: 78 s. In 24.3 s, 2.0 s stopped in the bay, out 17.9 s.
+  - Lap 3: 57 s. The finish into the bay took 20.1 s.
+- **The far-end turn ran on every lap** (state TURN), for 12.5, 13.7 and 15.1 s. Each time it
+  strafed left to x 0.78–0.81 m, between the rail and the car, drove up to y 2.19–2.20 m, then
+  pivoted. Whether it touched the car is not in the log: ask the person who watched.
+- Cars mapped (1-in cells):
+  - x 36–45 in, y 73–79 in (far-end right corner, the car the TURN avoids);
+  - x 15–21 in, y 68–77 in (left lane, top);
+  - x 26–33 in, y 47–53 in (right lane, bottom, next to the rail).
+- No LOST or relocalization. Match quality 0.76–1.00.
+
+### Compared with run 7 (0345cd2, 148.9 s)
+| | Run 7 | Run 10 |
+|---|---|---|
+| Lap 1 | 40 s | 42 s |
+| Lap 2 with pit | 70 s | 78 s |
+| Lap 3 | 39 s (ends at the start line) | 57 s (ends in the bay) |
+| Total | 148.9 s | 177.4 s |
+
+The cars were placed differently, so the lap times are not a strict comparison.
+
+### Why it is slow
+- The waypoint moves run at `pit_speed` 0.12 m/s, against 0.20 m/s on the racing line.
+- The rover stops at every waypoint (5 in, 4 out, 4 in the TURN). Each stop costs about 2 s to
+  slow down, settle within 1.2 cm and speed up again.
+
+### Next
+- Faster waypoint moves: raise `pit_speed`, and don't stop at waypoints where the heading doesn't
+  change (drive through them). Test in the sim first.
+- Confirm with the person who watched whether the far-end car was touched.
