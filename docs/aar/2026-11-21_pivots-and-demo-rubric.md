@@ -85,3 +85,78 @@
 - The A1 collision count is entered by hand (the rover has no bump sensor).
 - P2's true raise-to-move time is measured by a stopwatch or video. The rover can only time from
   when it sees the flag.
+
+---
+
+# Part 2: board run 11 (da10c24) and the fix (e225abd)
+
+**Log:** `demo.log` pulled after the run (lap driver lines 53-279). **Code run:** da10c24. **Fix:** e225abd.
+
+## 1. Planned
+First board run of the pivot corners and the speed-up, with cars (Bowen's layout).
+
+## 2. What happened
+- Found in the start box (quality 0.92). Lap 1: 437.1 s to 487.9 s (about 51 s).
+  Lap 2 with the pit stop in bay 2: 487.9 s to 550.7 s (about 63 s).
+  Pivots at all four corners, at 1.6 rad/s. Bowen: "speed was excellent".
+- **Lap 3 hung** in the right lane at y 1.41-1.86 m:
+  - planner steps took 6.2-7.7 s (normally 0.3-20 ms);
+  - in about 48 s it moved 0.45 m;
+  - Bowen stopped it with the controller at 598.7 s.
+- Lap 1 had the same thing once: two steps of 3.3 s and 2.8 s in the left lane at y 1.71.
+- **Pauses:** at every stop before a pivot, and at several pit waypoints, it sat for 1.5-2.5 s. The
+  planner was commanding 0.02-0.05 m/s and the rover did not move (example: 447.1-449.0 s at
+  x 0.80, y 2.19).
+- Obstacle map at the end, 119 cells:
+  - a car at the right wall, x 39-45 in, y 68-75 in;
+  - a 1-cell row straight across the right lane at y ≈ 72 in, x 31-36 in;
+  - cars by the rail in the left lane, and at the left wall.
+
+## 3. Why
+- **Hang (confirmed on the laptop with the run's map):**
+  - The cell row across the lane leaves no gap (6.6 in from the rail, 3 in to the wall car; the
+    rover is 10.2 in wide), so no pivot path exists.
+  - The pivot search found nothing, and it repeated every scan. Each search tried about 4300 path
+    checks: 4.4 s on the laptop, 6-7 s on the Pi.
+  - The extra approach paths from 5c9010f made a failed search much longer.
+- **The cell row:** in laps 1 and 2 the rover drove straight up through that spot, so the row only
+  appeared in lap 3. Either a car was knocked into the lane, or it is a false reading. Not known yet.
+- **Pauses:** the slowest approach speed (0.02 m/s, or 2 × the distance left) is below what the
+  motors move at. The command sent is also divided by the learned speed gain (1.1-1.3).
+
+## 4. Keep doing
+- Speeds: 0.28 m/s on straights, 0.22 m/s for pit moves, 1.6 rad/s pivots.
+
+## 5. Change (done in e225abd, sim-tested)
+- **Remember each corner's turn (Bowen's idea: cars don't move between laps).**
+  - It saves the pivot point and the lane position used to pass the car.
+  - The next lap re-checks that path first, in 9 path checks or fewer.
+  - It only searches again if something new is in the way.
+- **Faster search:**
+  - repeated path checks are reused within a search;
+  - only walls near the corner are checked;
+  - each lane position is checked once up front.
+  - With the run-11 map: 4.4 s down to 0.05-0.15 s on the laptop.
+  - After a failed search, it doesn't search again until the rover has moved 5 cm.
+- **Stops:**
+  - approach at 0.08 m/s or more (planned speed);
+  - arrive within 2 cm (1.2 cm in the bay and at the finish, where the position matters).
+- **Sim:** new `SIM_DEADBAND` setting (speeds below it don't move the wheels). At 0.06 m/s:
+
+| Test | Run-11 code | e225abd |
+|---|---|---|
+| Empty board, 16 runs | 3 of 16 stalled until the time limit; median 95 s | 16/16 parked in bay 2; median 84 s |
+| 3 random cars, 40 runs | | 40/40 OK, 0 wall contacts, median 109-116 s |
+| Far-corner car, 36 runs | | 0 car touches, 0 wall contacts |
+
+- One random-car run (seed 15) had a 14.4 cm position error for 10 steps, in the start leg just
+  past the opening (x 0.85, y 1.01). The start leg was not changed today. Not looked into yet.
+
+## 6. Next steps
+1. Board run with e225abd (deployed, laps started). Watch lap 3 and the stops. (Bowen)
+2. Find out if a car was moved in lap 3, or if the row across the lane is a false reading. (Bowen)
+3. If false readings recur: clear map cells the rover's own body has driven over. (Claude)
+
+## 7. Not tested
+- e225abd on the rover. The Pi's search time (the laptop is about 3 times faster).
+- Whether 0.08 m/s is enough for the real motors at every stop.
