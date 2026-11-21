@@ -251,4 +251,31 @@ def test_next_lap_reuses_the_remembered_pivot():
     pl._sweep = counted
     again = pl._corner_turn(0, A.LANE_R, 1.47)                # next lap, a little further on
     assert first and again and np.allclose(first[-1][:2], again[-1][:2])   # same pivot point
-    assert n[0] <= 12                                          # checked (a full search is hundreds)
+    assert n[0] <= 16                                          # checked (a full search is hundreds)
+
+
+def test_run12_layout_keeps_half_an_inch_from_car_b():
+    """Board runs 11-12 (Bowen's map): the rover's side clipped car B (left lane, by the rail, far
+    end) every lap, and its corner-2 strafe backed into it. Now: never within 0.5 in of it."""
+    IN = A.IN
+    cars = {'A': (8.25, 50.5), 'B': (17.75, 74.5), 'C': (39.75, 74.0)}   # centres, 3.5 x 5.1 in
+    pts = {k: np.array([[x, y] for x in np.arange((cx - 1.75) * IN, (cx + 1.75) * IN + 1e-6, 0.005)
+                        for y in np.arange((cy - 2.55) * IN, (cy + 2.55) * IN + 1e-6, 0.005)])
+           for k, (cx, cy) in cars.items()}
+    allpts = np.vstack(list(pts.values()))
+    pl = PL.PathLap(PL.PathParams(pit_after=0))
+    pose = [A.LANE_R, 1.00, math.pi / 2]
+    pl.reset(tuple(pose))
+    pl.progress = 0.2
+    for _ in range(4):                       # mapped as seen from both lanes
+        pl._remember(allpts, (A.LANE_R, 1.40))
+        pl._remember(allpts, (A.LANE_L, 2.20))
+    for _ in range(1500):
+        vx, vy, wz, state, _ = pl.step(tuple(pose), np.zeros((0, 2)), 0.1)
+        if pl.laps_done >= 1 and pose[1] < 1.2:
+            break
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        pose = [pose[0] + (c * vx - s * vy) * 0.1, pose[1] + (s * vx + c * vy) * 0.1, PL.wrap(pose[2] + wz * 0.1)]
+        assert not PL._rect_hits(pts['B'], np.array([pose[0]]), np.array([pose[1]]), np.array([pose[2]]),
+                                 pl.p.half_len + IN / 2, pl.p.half_wid + IN / 2)[0], (state, pose)
+    assert pl.laps_done >= 1

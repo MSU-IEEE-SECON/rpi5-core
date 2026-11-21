@@ -22,7 +22,7 @@ lap_driver:
     path_corner_speed: 0.12  # rounded corners
     path_squeeze_speed: 0.09 # when it has to brush past a car
     path_accel: 0.5          # m/s^2, smooth starts/stops
-    path_car_clear: 0.03     # gap it tries to keep from cars
+    path_car_clear: 0.05     # gap it tries to keep from cars (0.03 clipped car B, runs 11-12)
     path_pivot_turns: true   # Nov 20: stop and pivot 90 deg at every corner (false = rounded corners)
     # --- camera ---
     use_camera: false        # TEST Nov 17: camera cars off, to check if it made the fake obstacles

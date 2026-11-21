@@ -48,7 +48,11 @@ class PathParams:
     heading_tol: float = 0.14      # rad (~8 deg): walls must stay clear even this far off heading
     heading_tol_straight: float = 0.05  # rad (~3 deg) on straights (real runs: within 2 deg); 8 deg
                                    # there made a car near the rail look impassable on the wall side
-    car_clear: float = 0.03        # wanted gap to cars
+    car_clear: float = 0.05        # wanted gap to cars. 0.03 planned 1.45 in past car B and the
+                                   # rover's side clipped it every lap (board runs 11-12)
+    car_min_clear: float = 0.025   # pivot approaches and strafes try car_clear, then this, and 0.01
+                                   # only in a gap too narrow for more (a strafe 0.85 in below car B
+                                   # backed into it as the wheels drifted, run 12)
     max_offset: float = 0.17       # m sideways from the racing line, either way (walls limit it)
     offset_step: float = 0.01      # m offset resolution
     plan_ds: float = 0.05          # m between planned points
@@ -64,7 +68,9 @@ class PathParams:
     cell: float = 0.01             # obstacle map cell (m)
     hits: int = 3                  # scans a cell must be seen in to count as an obstacle
     obstacle_range: float = 1.6    # m: farther LiDAR points are too uncertain to map
-    known_gap: float = 0.045       # m: points this close to known geometry are not obstacles
+    known_gap: float = 0.07        # m: points this close to known geometry are not obstacles. 0.045
+                                   # left stray cells 2-3 in inside the walls (beside car B, run 12);
+                                   # a car flush to a wall still shows: its inner face is 3.5 in out
     start_wait: float = 0.5        # s: stand still at the start so the LiDAR maps cars first
     # pit stop (Bowen's notebook SECON_Pit_Stop_Navigation, Nov 20): in lap `pit_after`, instead
     # of turn 2 (bottom left), drive forward into the pit through the LEFT opening, strafe along
@@ -86,7 +92,7 @@ class PathParams:
     k_head_wp: float = 3.0         # 1/s heading gain for waypoint moves and pivots
     wp_min_speed: float = 0.08     # m/s: slowest approach to a stop (planned; sent / gain ~1.2). 0.02-0.05 didn't move the real
                                    # motors, and it sat 1.5-2.5 s at every stop (board run 11)
-    wp_tol: float = 0.02           # m: close enough to a stop point
+    wp_tol: float = 0.02           # m: close enough to a waypoint that isn't a pivot or parking spot
     max_wz_wp: float = 1.6         # rad/s pivot rate limit
 
 
@@ -228,6 +234,7 @@ class PathLap:
         self.turned = 3               # corner (leg) of the last pivot turn: don't plan it again (the
                                       # start leg comes out past corner 3)
         self.turn_fail = None         # (leg, x, y) of the last pivot search that found nothing
+        self.wp_from = None           # waypoint moves: the waypoint the current move started from
         self.turn_plans = {}          # corner -> (pivot point, lane position it passed cars at):
                                       # cars stay put, so the next lap tries the same turn first
         self.after_turn = False       # just pivoted: the projection may not go back onto the arc
@@ -306,6 +313,7 @@ class PathLap:
         obs = self.obstacles()
         car = np.zeros_like(ok)
         depth = np.zeros(ok.shape)      # sideways overlap of the body with a car, in units of 2 cm
+        margin = np.zeros(ok.shape)     # how far into the car_clear margin, 0..1 (1 = at the body)
         if len(obs):
             idx = self.g_idx[gi]
             th = np.arctan2(self.T[idx, 1], self.T[idx, 0])
@@ -323,11 +331,16 @@ class PathLap:
                         m = car[:, j]
                         depth[m, j] = _rect_overlap(obs, cx[m], cy[m], th[m],
                                                     p.half_len, p.half_wid) / 0.02
+                        margin[m, j] = np.minimum(1.0, _rect_overlap(
+                            obs, cx[m], cy[m], th[m], p.half_len + p.car_clear,
+                            p.half_wid + p.car_clear) / p.car_clear)
         # a margin-only touch costs car_cost; each 2 cm of real body overlap costs more on top,
         # so when a car can't be cleared the plan still moves toward its edge (with a flat
         # cost every touching offset looked equal and the plan drove through the middle)
+        # inside the margin the cost grows toward the body, so the plan centres in a gap (a flat
+        # cost let it pass 0.3 in from a car as readily as 1.9 in: sim of the run-12 layout)
         node = (p.w_centre * self.offsets[None, :] ** 2 + np.where(car, p.car_cost, 0.0)
-                + p.car_hard_cost * depth)
+                + p.car_cost * margin + p.car_hard_cost * depth)
         node = np.where(ok, node, np.inf)
         J = len(self.offsets)
         dd = self.offsets[None, :] - self.offsets[:, None]          # (prev, next)
@@ -353,6 +366,13 @@ class PathLap:
         d = self.offsets[path]
         near = max(2, int(0.35 / p.plan_ds))               # only contact coming up soon counts
         touches = bool(car[np.arange(near), path[:near]].any())
+        if touches:     # aims for car_clear, but slows to squeeze only within car_min_clear
+            h = np.arange(near)
+            k = self.g_idx[gi[h]]
+            cx = self.P[k, 0] + d[:near] * self.N[k, 0]
+            cy = self.P[k, 1] + d[:near] * self.N[k, 1]
+            touches = bool(_rect_hits(obs, cx, cy, np.arctan2(self.T[k, 1], self.T[k, 0]),
+                                      p.half_len + p.car_min_clear, p.half_wid + p.car_min_clear).any())
         return d, touches
 
     # ---- main step ----------------------------------------------------------------
@@ -410,7 +430,7 @@ class PathLap:
                 self.pit = self.pit[:4] + [(bx, p.pit_park_y, D, 0)]   # in and parked: done
             self.wp_mode = 'pit'
             self.pit_v = self.v * self.T[self.k]           # board-frame velocity, ramped
-            self.pit_t = 0.0
+            self.pit_t, self.wp_from = 0.0, None
             return self._pit_step(pose, dt)
         leg = self._leg(self.s[self.k])
         # pivot search: after one that found nothing, wait until the rover has moved 5 cm (board run
@@ -423,7 +443,7 @@ class PathLap:
             if wps:
                 self.pit, self.wp_mode, self.wp_k, self.turned = wps, 'turn', self.k, leg
                 self.pit_v = self.v * self.T[self.k]
-                self.pit_t = 0.0
+                self.pit_t, self.wp_from = 0.0, None
                 return self._pit_step(pose, dt)
         s_now = self.s[self.k]
         e = np.array([x, y]) - self.P[self.k]
@@ -575,11 +595,11 @@ class PathLap:
             dmin = np.min(np.hypot(C[:, None, 0] - o[None, :, 0], C[:, None, 1] - o[None, :, 1]), axis=1)
             # next straight: body along b for 0.4 m from the pivot
             ex = np.zeros(len(C))
-            for t in (0.15, 0.3, 0.45):
+            for t in (0.15, 0.3, 0.45):     # graded: inside car_clear costs some, inside min more
                 q = C + t * b
-                ex += _rect_hits(o, q[:, 0], q[:, 1], np.full(len(C), th_b),
-                                 p.half_len, p.half_wid + p.car_clear)
-            cost = cost + 0.5 * ex
+                for m, w in ((p.car_clear, 0.25), (p.car_min_clear, 0.5)):
+                    ex += w * _rect_hits(o, q[:, 0], q[:, 1], np.full(len(C), th_b), p.half_len, p.half_wid + m)
+            cost = cost + ex
         else:
             dmin = np.full(len(C), np.inf)
         cost = cost + np.where((C - pos) @ a < 0.0, 10.0, 0.0)   # don't go back
@@ -602,7 +622,7 @@ class PathLap:
         if i in self.turn_plans:                 # the turn that worked last lap, if still clear
             c, lb = self.turn_plans[i]
             dc = np.min(np.hypot(*(o - c).T)) if len(o) else np.inf
-            for clear in (p.car_clear, 0.01):
+            for clear in (p.car_clear, p.car_min_clear, 0.01):
                 if found is None and (c - pos) @ a >= 0.0 and dc > r + clear:
                     path = first_clear(c, [] if lb is None else [lb], clear)
                     found = path and (c, path)
@@ -615,7 +635,7 @@ class PathLap:
             q = pos + dl * b
             if self._sweep_clear(pos, q, th_a, o, 0.01) and self._sweep_clear(q, q + reach * a, th_a, o, 0.01):
                 lanes.append(pos @ b + dl)
-        for clear in (p.car_clear, 0.01):
+        for clear in (p.car_clear, p.car_min_clear, 0.01):
             for j in np.argsort(np.where(dmin > r + clear, cost, np.inf))[:40]:
                 if found is not None or not dmin[j] > r + clear:
                     break
@@ -640,7 +660,7 @@ class PathLap:
         p = self.p
         for ue in sorted(np.arange(-0.15, 0.151, 0.015), key=abs):
             q = c + ((c0 + ue * a - c) @ a) * a
-            if (self._sweep_clear(c, q, th_b, o, 0.01)
+            if (self._sweep_clear(c, q, th_b, o, p.car_min_clear)
                     and self._sweep_clear(q, q + 0.45 * b, th_b, o, p.car_clear)):
                 return (float(q[0]), float(q[1]), th_b, 0)
         q = c + ((c0 - c) @ a) * a
@@ -686,14 +706,19 @@ class PathLap:
         # in the bay, and at the end; drive through the rest
         stop = (park or nxt is None or abs(wrap(nxt[2] - hd)) > 0.01 or abs(wrap(hd - th)) > 0.1
                 or abs(wrap(math.atan2(nxt[1] - ty, nxt[0] - tx) - math.atan2(d[1], d[0]))) > 0.3)
-        passed = not stop and dist < 0.02
-        tol = 0.012 if park or nxt is None else p.wp_tol     # parking spots stay exact
-        if passed or (dist < tol and abs(wrap(hd - th)) < 0.05):
+        passed = not stop and dist < p.wp_tol
+        # pivot points, the bay and the finish are exact: a pivot's turning circle has only 1.5 cm to
+        # spare from the walls (2 cm let it touch the top wall, sim, Nov 21). Other stops take 2 cm:
+        # the next move steers back onto its line (exact everywhere made it creep and stall)
+        tol = 0.012 if park or nxt is None or abs(wrap(nxt[2] - hd)) > 0.01 else p.wp_tol
+        # once the bay stop has started, stay stopped: the pose wobbles about 1 cm in the bay and
+        # dropped in and out of tolerance, so 2 s took 4.3 s (board run 12)
+        if passed or (park and self.pit_t > 0) or (dist < tol and abs(wrap(hd - th)) < 0.05):
             if park and self.pit_t < p.pit_wait:
                 self.pit_t += dt                            # stopped in the bay
                 state = 'PIT_STOP'
             else:
-                self.pit.pop(0)
+                self.wp_from = self.pit.pop(0)[:2]          # the next move follows the line from here
                 if not self.pit and self.wp_mode == 'turn':    # past the car, turned: the line again
                     self.pit = None
                     k0, self.k = self.wp_k, self._project(x, y, None)
@@ -723,8 +748,20 @@ class PathLap:
         fwd = abs(d @ np.array([math.cos(th), math.sin(th)])) > 0.9 * dist
         v_max = p.speed if (self.wp_mode == 'turn' and fwd) else p.pit_speed
         v_end = 0.0 if stop else v_max
-        want = (d / dist * min(v_max, max(v_end, p.wp_min_speed, 2.0 * dist)) if dist > 0.004 and state != 'PIT_STOP'
-                else np.zeros(2))
+        want = (d / dist * min(v_max, max(v_end, p.wp_min_speed, 2.0 * dist))
+                if dist > 0.004 and state != 'PIT_STOP' else np.zeros(2))
+        if self.wp_from is not None and want.any():
+            # back onto the line from the last waypoint (aiming at the end alone, a stop 1 cm off the
+            # lane line stayed 1 cm off it past the car, and the lag carried a strafe an inch past its
+            # line onto the rail: sim of the run-12 layout)
+            seg = np.array([tx, ty]) - np.array(self.wp_from)
+            if np.hypot(*seg) > 0.05:
+                u = seg / np.hypot(*seg)
+                e = np.array([x, y]) - np.array(self.wp_from)
+                e = e - (e @ u) * u
+                corr = -p.k_lat * e
+                n_c = float(np.hypot(*corr))
+                want = want + (corr * 0.08 / n_c if n_c > 0.08 else corr)
         dv = want - self.pit_v
         n = float(np.hypot(*dv))
         lim = 2 * p.accel * dt
