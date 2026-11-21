@@ -251,7 +251,7 @@ def test_next_lap_reuses_the_remembered_pivot():
     pl._sweep = counted
     again = pl._corner_turn(0, A.LANE_R, 1.47)                # next lap, a little further on
     assert first and again and np.allclose(first[-1][:2], again[-1][:2])   # same pivot point
-    assert n[0] <= 16                                          # checked (a full search is hundreds)
+    assert n[0] <= 50                                          # checked (a full search is hundreds)
 
 
 def test_run12_layout_keeps_half_an_inch_from_car_b():

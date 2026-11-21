@@ -452,11 +452,11 @@ class PathLap:
             self.pit_t, self.wp_from = 0.0, None
             return self._pit_step(pose, dt)
         leg = self._leg(self.s[self.k])
-        # pivot search: after one that found nothing, wait until the rover has moved 5 cm (board run
+        # pivot search: after one that found nothing, wait until the rover has moved 10 cm (board run
         # 11: a blocked lane made it search every scan, 6-7 s each on the Pi, and the rover crawled)
         tf = self.turn_fail
         if (p.pivot_turns and leg != self.turned and not (pit_lap and leg == 2)  # turn 2 of a pit lap is the pit
-                and not (tf and tf[0] == leg and math.hypot(x - tf[1], y - tf[2]) < 0.05)):
+                and not (tf and tf[0] == leg and math.hypot(x - tf[1], y - tf[2]) < 0.10)):
             wps = self._corner_turn(leg, x, y)
             self.turn_fail = None if wps else (leg, x, y)
             if wps:
@@ -605,6 +605,12 @@ class PathLap:
         C = c0 + uu[:, None] * a + ww[:, None] * b             # u: along a (= out-lane position)
         ok = np.min(np.hypot(C[:, None, 0] - STATIC_PTS[None, :, 0],
                              C[:, None, 1] - STATIC_PTS[None, :, 1]), axis=1) > r
+        if i == 0:
+            # facing up into the top wall at the top-right pivot, the LiDAR was 9.5 cm from it, under
+            # its 12 cm minimum range: that wall vanished from the scan, little else was in view, and
+            # the pose drifted 13 cm (sim, Nov 21). Keep it 15 cm away. (At the top-left the top wall
+            # stays in view beside the rover, and the wall-side pivot there is needed for car B.)
+            ok &= A.Y_TOP - (C[:, 1] + p.lidar_fwd) > 0.15
         if not ok.any():
             return None
         C, cost = C[ok], (np.abs(uu) + np.abs(ww))[ok]
@@ -626,17 +632,36 @@ class PathLap:
             dmin = np.full(len(C), np.inf)
         cost = cost + np.where((C - pos) @ a < 0.0, 10.0, 0.0)   # don't go back
 
-        def paths(c, lanes):
-            yield [pos, c]
-            yield [pos, pos + ((c - pos) @ b) * b, c]            # strafe first, then straight
-            yield [pos, pos + ((c - pos) @ a) * a, c]            # or straight past a car, then strafe
-            for lb in lanes:   # or strafe to a lane position clear of a car, straight past it, strafe to c
-                q = pos + (lb - pos @ b) * b
-                yield [pos, q, q + ((c - pos) @ a) * a, c]
+        S_STEP = 0.04
+
+        def clear_seg(p0, p1, clear):
+            return self._sweep_clear(p0, p1, th_a, o, clear)
+
+        def lane_path(lb, end, c, clear):
+            """Straight on for s, strafe to lane position lb, straight on to `end` (along a), then to c
+            (c None: just reach `end`). The earliest strafe point that works. Board, Nov 21: with a car
+            on the rail side and one on the wall side further up, strafing at once clipped the first
+            and strafing at the end drove into the second; the gap between them was never tried."""
+            dl = lb - pos @ b
+            for s_ in np.arange(0.0, max(0.0, end - 0.02) + 1e-9, S_STEP):
+                p1 = pos + s_ * a
+                if s_ > 0 and not clear_seg(pos, p1, clear):
+                    return None                                 # blocked further on in this lane
+                p2 = p1 + dl * b
+                p3 = p2 + (end - s_) * a
+                if clear_seg(p1, p2, clear) and clear_seg(p2, p3, clear) and (c is None or clear_seg(p3, c, clear)):
+                    return ([pos, p1] if s_ > 0 else [pos]) + [p2, p3] + ([c] if c is not None else [])
+            return None
 
         def first_clear(c, lanes, clear):
-            for path in paths(c, lanes):
-                if all(self._sweep_clear(path[k], path[k + 1], th_a, o, clear) for k in range(len(path) - 1)):
+            end = float((c - pos) @ a)
+            for path in ([pos, c], [pos, pos + ((c - pos) @ b) * b, c],   # straight; strafe first
+                         [pos, pos + end * a, c]):                        # straight past a car, then strafe
+                if all(clear_seg(path[k], path[k + 1], clear) for k in range(len(path) - 1)):
+                    return path
+            for lb in lanes:   # or strafe (where there's room) to a lane position clear of the cars
+                path = lane_path(lb, end, c, clear)
+                if path:
                     return path
             return None
 
@@ -649,14 +674,11 @@ class PathLap:
                     path = first_clear(c, [] if lb is None else [lb], clear)
                     found = path and (c, path)
         # lane positions (along b) for the strafe-past-a-car approach, 0.5 cm apart (gaps can be 1 cm
-        # wide), kept only if the rover can strafe there and drive straight at least to the nearest
+        # wide), kept only if the rover can get there somewhere and drive on at least to the nearest
         # pivot point: checked once here, so a blocked lane ends the search quickly
         reach = max(0.0, float(np.min((C - pos) @ a)))
-        lanes = []
-        for dl in sorted(np.arange(-0.30, 0.301, 0.005), key=abs) if found is None else []:
-            q = pos + dl * b
-            if self._sweep_clear(pos, q, th_a, o, 0.01) and self._sweep_clear(q, q + reach * a, th_a, o, 0.01):
-                lanes.append(pos @ b + dl)
+        lanes = [pos @ b + dl for dl in (sorted(np.arange(-0.30, 0.301, 0.005), key=abs) if found is None else [])
+                 if lane_path(pos @ b + dl, reach, None, 0.01)]
         for clear in (p.car_clear, p.car_min_clear, 0.01):
             for j in np.argsort(np.where(dmin > r + clear, cost, np.inf))[:40]:
                 if found is not None or not dmin[j] > r + clear:
@@ -667,7 +689,7 @@ class PathLap:
         if not found:
             return None
         c, path = found
-        self.turn_plans[i] = (c, float(path[1] @ b) if len(path) == 4 else None)
+        self.turn_plans[i] = (c, float(path[-3] @ b) if len(path) >= 4 else None)
         wps = [(float(q[0]), float(q[1]), th_a, 0) for q in path[1:]]
         wps.append((float(c[0]), float(c[1]), th_b, 0))
         if i == 3:
