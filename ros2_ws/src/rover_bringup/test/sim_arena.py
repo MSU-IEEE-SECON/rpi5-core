@@ -147,7 +147,11 @@ def run(seed=0, noise=0.01, gain=None, params=None, plot=None, verbose=False, ti
     angles_local = np.radians(np.arange(-view_deg, view_deg + 0.01, 0.5))
     planner = PathLap() if planner_name == 'path' else Bug2Lap(params or LapParams())
     from rover_bringup.arena import Localizer
+    from rover_bringup.imu_heading import ImuHeading, wrap as _wrap
     loc = Localizer()
+    # simulated BNO055 gyro: mounted upside down (sign -1), 5 % scale error, 0.01 rad/s drift, noise;
+    # the rover has to learn the sign and scale itself (SIM_IMU=0: no IMU)
+    imu = ImuHeading() if os.environ.get('SIM_IMU', '1') == '1' and planner_name == 'path' else None
     dt, t = 0.1, 0.0
     trace, states = [], {}
     est_err = []
@@ -175,7 +179,11 @@ def run(seed=0, noise=0.01, gain=None, params=None, plot=None, verbose=False, ti
             vx, vy, wz = cmd
             before = loc.pose
             wall = planner.not_cars(local, loc.pose) if hasattr(planner, 'not_cars') else local
-            loc.update(wall, (vx * dt, (vy + wz * LIDAR_FWD) * dt, wz * dt))
+            raw = imu.take(t) if imu else None
+            th0 = loc.pose[2]
+            loc.update(wall, (vx * dt, (vy + wz * LIDAR_FWD) * dt, wz * dt), imu_dth=imu.dth(raw) if imu else None)
+            if imu:
+                imu.observe(raw, _wrap(loc.pose[2] - th0), loc.bad_scans == 0 and loc.quality >= 0.8)
             if adapt and loc.bad_scans == 0 and loc.quality >= 0.6:
                 sg.update(before, loc.pose, cmd, dt, LIDAR_FWD)
         ex, ey, eth = loc.pose
@@ -210,6 +218,8 @@ def run(seed=0, noise=0.01, gain=None, params=None, plot=None, verbose=False, ti
         pose[0] += (tvx * math.cos(th) - tvy * math.sin(th)) * dt
         pose[1] += (tvx * math.sin(th) + tvy * math.cos(th)) * dt
         pose[2] = math.atan2(math.sin(th + twz * dt), math.cos(th + twz * dt))
+        if imu:
+            imu.feed(t + dt, rate=-1.05 * twz + 0.01 + nr.normal(0, 0.02))
         trace.append((pose[0], pose[1], state))
         if body_hits(pose, car_segs):
             car_contacts += 1          # cars get nudged (counted, costs the lap's bonus)

@@ -25,12 +25,13 @@ import rclpy
 from geometry_msgs.msg import Twist
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
-from sensor_msgs.msg import LaserScan
+from sensor_msgs.msg import Imu, LaserScan
 from std_msgs.msg import Bool, Float32MultiArray, String
 
 from rover_bringup import arena as A
 from rover_bringup import lidar_calib
 from rover_bringup.bug2 import Bug2Lap, LapParams
+from rover_bringup.imu_heading import ImuHeading, quat_yaw, wrap
 from rover_bringup.path_lap import PathLap, PathParams, SpeedGain
 
 FLAG_FILE = os.path.expanduser('~/rover_data/start_on_flag')
@@ -64,6 +65,7 @@ class LapDriver(Node):
         self.declare_parameter('adapt_speed', True)
         # add cars the webcam sees (camera_node) to the obstacle map
         self.declare_parameter('use_camera', True)
+        self.declare_parameter('use_imu', True)       # BNO055 heading (/imu), once it agrees with the LiDAR
 
         p = LapParams()
         for name in vars(p):
@@ -109,6 +111,8 @@ class LapDriver(Node):
         # really did instead of what was commanded.
         self.odom = None
         self.odom_t = 0.0
+        self.odom_n, self.odom_hz, self.odom_n0, self.odom_tc = 0, 0.0, 0, time.monotonic()
+        self.turns = (0.0, 0.0)      # this scan's turn rate (rad/s): LiDAR, raw gyro
         self.create_subscription(Float32MultiArray, 'odom', self.on_odom, qos_profile_sensor_data)
         self.cam_pts, self.cam_t, self.cam_used = None, 0.0, 0
         self.create_subscription(Float32MultiArray, 'camera/obstacles', self.on_camera,
@@ -117,6 +121,11 @@ class LapDriver(Node):
         self.flag_wait = self.flag_low = False
         self.flag_go = self.flag_lat = None
         self.create_subscription(String, 'camera/flag', self.on_flag, 10)
+        # IMU: the firmware's /imu type isn't fixed here; subscribe once the topic shows up
+        self.imu = ImuHeading()
+        self.imu_sub = None
+        self.imu_logged = False
+        self.imu_timer = self.create_timer(1.0, self._find_imu)
         self.get_logger().info('lap_driver ready. Rover in the RIGHT lane facing up it, press Y.')
 
     # ---- inputs -------------------------------------------------------------
@@ -145,10 +154,41 @@ class LapDriver(Node):
         ok &= np.abs(a) <= math.radians(self.p.view_deg)
         return np.stack([r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], 1)
 
+    def _find_imu(self):
+        if self.imu_sub is not None or not bool(self.get_parameter('use_imu').value):
+            return
+        types = dict(self.get_topic_names_and_types()).get('/imu', [])
+        if 'sensor_msgs/msg/Imu' in types:
+            self.imu_sub = self.create_subscription(Imu, 'imu', self.on_imu, qos_profile_sensor_data)
+            self.get_logger().info('IMU: /imu is sensor_msgs/Imu; learning sign and scale from the first turns')
+        elif 'std_msgs/msg/Float32MultiArray' in types:
+            self.imu_sub = self.create_subscription(Float32MultiArray, 'imu', self.on_imu_array,
+                                                    qos_profile_sensor_data)
+            self.get_logger().warn('IMU: /imu is Float32MultiArray (layout unknown): logging one message, not used')
+        elif types:
+            self.get_logger().warn(f'IMU: /imu type {types} not handled; not used', once=True)
+
+    def on_imu(self, msg):
+        o, w = msg.orientation, msg.angular_velocity
+        has_q = msg.orientation_covariance[0] != -1.0 and (o.x, o.y, o.z, o.w) != (0.0, 0.0, 0.0, 0.0)
+        self.imu.feed(time.monotonic(), rate=float(w.z),
+                      qyaw=quat_yaw(o.x, o.y, o.z, o.w) if has_q else None)
+        if not self.imu_logged:
+            self.imu_logged = True
+            self.get_logger().info(f'IMU first message: gyro z {w.z:+.3f} rad/s, orientation '
+                                   f'{"(%.3f, %.3f, %.3f, %.3f)" % (o.x, o.y, o.z, o.w) if has_q else "none"}')
+
+    def on_imu_array(self, msg):
+        if not self.imu_logged:
+            self.imu_logged = True
+            self.get_logger().info(f'IMU first message ({len(msg.data)} values): '
+                                   f'{[round(float(v), 4) for v in msg.data]}')
+
     def on_odom(self, msg):
         if len(msg.data) >= 6:
             self.odom = (float(msg.data[3]), float(msg.data[4]), float(msg.data[5]))
             self.odom_t = time.monotonic()
+            self.odom_n += 1
 
     def on_camera(self, msg):
         self.cam_pts = np.asarray(msg.data, float).reshape(-1, 2)
@@ -231,7 +271,17 @@ class LapDriver(Node):
         mx, my, mz = self.odom if (self.odom and now - self.odom_t < 0.3) else (vx, vy, wz)
         before = self.loc.pose
         wall_pts = self.planner.not_cars(pts, self.loc.pose) if self.planner_name == 'path' else pts
-        self.loc.update(wall_pts, (mx * dt, (my + mz * f) * dt, mz * dt))
+        raw = self.imu.take(now)
+        th0 = self.loc.pose[2]
+        self.loc.update(wall_pts, (mx * dt, (my + mz * f) * dt, mz * dt), imu_dth=self.imu.dth(raw))
+        self.turns = (wrap(self.loc.pose[2] - th0) / dt, (raw or 0.0) / dt)
+        if now - self.odom_tc >= 2.0:
+            self.odom_hz = (self.odom_n - self.odom_n0) / (now - self.odom_tc)
+            self.odom_n0, self.odom_tc = self.odom_n, now
+        was = self.imu.scale
+        self.imu.observe(raw, wrap(self.loc.pose[2] - th0), self.loc.bad_scans == 0 and self.loc.quality >= 0.8)
+        if self.imu.scale is not None and was is None:
+            self.get_logger().info(f'IMU: {self.imu.status()}; heading now held from it on poor scans')
         if self.loc.bad_scans == 0 and self.loc.quality >= 0.6:
             self.gain.update(before, self.loc.pose, (vx, vy, wz), dt, f)
         if self.loc.bad_scans > 4:
@@ -281,17 +331,28 @@ class LapDriver(Node):
             'state': state, 'x': round(centre[0], 3), 'y': round(centre[1], 3), 'th': round(eth, 3),
             'lidar': [round(ex, 3), round(ey, 3)], 'leg': info.get('leg'), 'laps': info.get('laps'),
             'q': round(self.loc.quality, 2), 'cam': self.cam_used, 'v': [round(vx, 2), round(vy, 2), round(wz, 2)],
-            'flag_s': None if self.flag_lat is None else round(self.flag_lat, 2)})))
+            'flag_s': None if self.flag_lat is None else round(self.flag_lat, 2),
+            'imu': self.imu.status()})))
         self._log(state, f"x={centre[0]:.2f} y={centre[1]:.2f} hdg={math.degrees(eth):+4.0f} "
                          f"leg={info.get('leg')} laps={info.get('laps')} q={self.loc.quality:.2f} "
                          f"off={info.get('offset')} gain={self.gain.t:.2f}/{self.gain.r:.2f} "
                          f"v=({vx:+.2f},{vy:+.2f},{wz:+.2f}) "
-                         f"plan={getattr(self, 'plan_ms', 0.0):.1f}ms max={getattr(self, 'plan_ms_max', 0.0):.1f}ms")
+                         f"plan={getattr(self, 'plan_ms', 0.0):.1f}ms max={getattr(self, 'plan_ms_max', 0.0):.1f}ms "
+                         + self._odom_text())
         if state == 'DONE':
             self.stop()
             if not getattr(self, '_dumped', False):
                 self._dump_obstacles('done')
                 self._dumped = True
+
+    def _odom_text(self):
+        """Wheel odometry and turn rates, to check /odom is used and where its turn rate comes from:
+        odom=(fwd, left, turn) or STALE, its rate; turn rates from the LiDAR match, /odom, the raw gyro."""
+        fresh = self.odom is not None and time.monotonic() - self.odom_t < 0.3
+        o = ('odom=(%+.2f,%+.2f,%+.2f) %.0fHz' % (*self.odom, self.odom_hz) if fresh
+             else 'odom=STALE %.0fHz' % self.odom_hz)
+        return (o + ' turn lidar=%+.2f odom=%s gyro=%+.2f imu=%s' % (
+            self.turns[0], '%+.2f' % self.odom[2] if fresh else '-', self.turns[1], self.imu.status()))
 
     def _dump_obstacles(self, why):
         """Save what the planner thought was in the way (for analysis after a run)."""

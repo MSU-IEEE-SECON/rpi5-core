@@ -115,7 +115,8 @@ class Localizer:
         nrm = np.stack([-seg[:, 1], seg[:, 0]], 1) / np.sqrt(self.len2[j])[:, None]
         return qn, nrm, dn
 
-    def icp(self, local_pts, pose, iters=10, gates=(0.15, 0.10, 0.06)):
+    def icp(self, local_pts, pose, iters=10, gates=(0.15, 0.10, 0.06), fix_th=False):
+        """fix_th: hold the heading (from the IMU) and solve only x, y."""
         x, y, th = pose
         L_ = np.asarray(local_pts, float)
         if len(L_) < 10:
@@ -132,8 +133,11 @@ class Localizer:
             r = ((Pk - qk) * nk).sum(1)
             rel = Pk - [x, y]
             J = np.stack([nk[:, 0], nk[:, 1], (nk * np.stack([-rel[:, 1], rel[:, 0]], 1)).sum(1)], 1)
-            H = J.T @ J + np.diag([1e-4, 1e-4, 1e-4])
-            dx, dy, dth = np.linalg.solve(H, -J.T @ r)
+            if fix_th:
+                J = J[:, :2]
+            H = J.T @ J + 1e-4 * np.eye(J.shape[1])
+            sol = np.linalg.solve(H, -J.T @ r)
+            dx, dy, dth = (sol[0], sol[1], 0.0) if fix_th else sol
             x, y, th = x + dx, y + dy, th + dth
             if abs(dx) + abs(dy) < 1e-4 and abs(dth) < 1e-4:
                 break
@@ -162,17 +166,30 @@ class Localizer:
         pose, q = self.icp(L_, best[1])
         return pose, q
 
-    def update(self, local_pts, odom_delta=None):
-        """odom_delta = (dx_fwd, dy_left, dth) the rover was told to move since last scan."""
+    def update(self, local_pts, odom_delta=None, imu_dth=None):
+        """odom_delta = (dx_fwd, dy_left, dth) the rover was told to move since last scan.
+        imu_dth: the heading change the IMU measured since the last scan (rad), or None. With it, a
+        scan that matches well still sets the heading (that keeps the gyro's drift out), but on a poor
+        one the heading is held from the IMU and the walls give only x, y. Board, Nov 21: from the
+        top-left corner with cars hiding both walls, the heading drifted 25 deg and x jumped 4 in."""
         if self.pose is None:
             return None
         x, y, th = self.pose
         if odom_delta is not None:
             f, l, dth = odom_delta
+            if imu_dth is not None:
+                dth = imu_dth
             x += f * math.cos(th) - l * math.sin(th)
             y += f * math.sin(th) + l * math.cos(th)
             th += dth
+        elif imu_dth is not None:
+            th += imu_dth
         pose, q = self.icp(local_pts, (x, y, th))
+        if imu_dth is not None and q < 0.8 and abs(math.atan2(math.sin(pose[2] - th), math.cos(pose[2] - th))) > 0.06:
+            # poor match that also disagrees with the IMU by over 3.4 deg: heading from the IMU, x, y
+            # from the walls. A good match always sets the heading (else the gyro's drift locks in), and
+            # so does a poor one that agrees (after a fast pivot the IMU is ~3 deg off: sim, Nov 21)
+            pose, q = self.icp(local_pts, (x, y, th), fix_th=True)
         jump = math.hypot(pose[0] - x, pose[1] - y)
         if q < self.min_quality or jump > 0.12 or abs(math.atan2(math.sin(pose[2] - th),
                                                                  math.cos(pose[2] - th))) > 0.35:
