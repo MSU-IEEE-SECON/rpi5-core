@@ -159,6 +159,33 @@ def test_far_end_turn_passes_the_car_then_pivots():
     assert abs(PL.wrap(pose[2] - math.pi)) < 0.1 and pose[1] > A.RAIL_Y1   # pivoted onto the top
 
 
+def test_pivot_passes_a_car_in_the_narrow_gap_by_the_rail_end():
+    """Sim, Nov 21: a car next to the rail's far end leaves 6.6 cm to spare. No straight or
+    one-strafe approach reached a pivot point, so the rounded line clipped the car. Now: strafe
+    into the gap, straight past the car, pivot."""
+    pl = PL.PathLap(PL.PathParams(pit_after=0))
+    pose = [A.LANE_R, 1.40, math.pi / 2]
+    pl.reset(tuple(pose))
+    pl.progress = 0.5
+    car = np.array([[x, y] for x in np.arange(0.92, 1.04, 0.01) for y in np.arange(1.78, 1.93, 0.01)])
+    for _ in range(4):
+        pl._remember(car, (A.LANE_R, 1.40))
+    seen = []
+    for _ in range(400):
+        vx, vy, wz, state, _ = pl.step(tuple(pose), np.zeros((0, 2)), 0.1)
+        seen.append((state, pose[1]))
+        if pose[0] < 0.7:
+            break
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        pose = [pose[0] + (c * vx - s * vy) * 0.1, pose[1] + (s * vx + c * vy) * 0.1, pose[2] + wz * 0.1]
+        assert not PL._rect_hits(car, np.array([pose[0]]), np.array([pose[1]]), np.array([pose[2]]),
+                                 pl.p.half_len, pl.p.half_wid)[0]
+        assert pose[1] > A.RAIL_Y1 or pose[0] - pl.p.half_wid > A.RAIL_X + A.RAIL_HALF   # off the rail
+    turn_y = next(y for st, y in seen if st == 'TURN')
+    assert turn_y < 1.78 - pl.p.half_len                    # the turn is planned before the car
+    assert abs(PL.wrap(pose[2] - math.pi)) < 0.1 and pose[1] > A.RAIL_Y1
+
+
 def test_top_left_pivot_misses_a_car_by_the_rail():
     """Board run 10 (Nov 20): coming out of the top-left turn into the left lane, the rounded
     turn touched a car next to the rail. Now both top corners are pivots and it drives down past

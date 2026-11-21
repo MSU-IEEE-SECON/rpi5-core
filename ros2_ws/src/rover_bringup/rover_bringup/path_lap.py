@@ -19,6 +19,7 @@
 
 Poses are the ROVER CENTRE (x, y, th) in board metres (see arena.py).
 """
+import itertools
 import math
 from dataclasses import dataclass
 
@@ -83,7 +84,6 @@ class PathParams:
     # rail and cars, pivot 90 deg, back on the racing line for the next straight.
     pivot_turns: bool = True
     turn_trigger: float = 0.8      # m before the corner the turn is planned
-    turn_pass_speed: float = 0.08  # m/s through a waypoint where the direction changes
     k_head_wp: float = 3.0         # 1/s heading gain for waypoint moves and pivots
     max_wz_wp: float = 1.6         # rad/s pivot rate limit
 
@@ -578,7 +578,10 @@ class PathLap:
                 c = C[j]
                 side = pos + ((c - pos) @ b) * b                     # strafe first, then straight
                 up = pos + ((c - pos) @ a) * a                       # or straight past a car, then strafe
-                for path in ([pos, c], [pos, side, c], [pos, up, c]):
+                # or strafe to a lane position clear of a car, straight past it, strafe to c
+                shifted = ([pos, q, q + ((c - pos) @ a) * a, c]
+                           for q in (pos + dl * b for dl in sorted(np.arange(-0.12, 0.121, 0.005), key=abs)))
+                for path in itertools.chain(([pos, c], [pos, side, c], [pos, up, c]), shifted):
                     if all(self._sweep_clear(path[k], path[k + 1], th_a, o, clear)
                            for k in range(len(path) - 1)):
                         wps = [(float(q[0]), float(q[1]), th_a, 0) for q in path[1:]]
@@ -623,8 +626,11 @@ class PathLap:
         dist = float(np.hypot(*d))
         state = 'PIT' if self.wp_mode == 'pit' else 'TURN'
         nxt = self.pit[1] if len(self.pit) > 1 else None
-        # stop at a waypoint only before a pivot, in the bay, or at the end; drive through the rest
-        stop = park or nxt is None or abs(wrap(nxt[2] - hd)) > 0.01 or abs(wrap(hd - th)) > 0.1
+        # stop at a waypoint before a pivot, where the direction of travel changes (rolling
+        # through, the motor lag carried a strafe 2.5 cm past its line, onto the rail: sim, Nov 21),
+        # in the bay, and at the end; drive through the rest
+        stop = (park or nxt is None or abs(wrap(nxt[2] - hd)) > 0.01 or abs(wrap(hd - th)) > 0.1
+                or abs(wrap(math.atan2(nxt[1] - ty, nxt[0] - tx) - math.atan2(d[1], d[0]))) > 0.3)
         passed = not stop and dist < 0.02
         if passed or (dist < 0.012 and np.hypot(*self.pit_v) < 0.03 and abs(wrap(hd - th)) < 0.05):
             if park and self.pit_t < p.pit_wait:
@@ -660,11 +666,7 @@ class PathLap:
         # straight ahead at cruise speed; strafes and the pit at pit_speed
         fwd = abs(d @ np.array([math.cos(th), math.sin(th)])) > 0.9 * dist
         v_max = p.speed if (self.wp_mode == 'turn' and fwd) else p.pit_speed
-        if stop:
-            v_end = 0.0
-        else:
-            turn = abs(wrap(math.atan2(nxt[1] - ty, nxt[0] - tx) - math.atan2(d[1], d[0])))
-            v_end = v_max if turn < 0.3 else p.turn_pass_speed
+        v_end = 0.0 if stop else v_max
         want = (d / dist * min(v_max, max(v_end, 0.02, 2.0 * dist)) if dist > 0.004 and state != 'PIT_STOP'
                 else np.zeros(2))
         dv = want - self.pit_v
