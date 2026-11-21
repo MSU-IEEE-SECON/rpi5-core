@@ -174,7 +174,8 @@ def run(seed=0, noise=0.01, gain=None, params=None, plot=None, verbose=False, ti
         else:
             vx, vy, wz = cmd
             before = loc.pose
-            loc.update(local, (vx * dt, (vy + wz * LIDAR_FWD) * dt, wz * dt))
+            wall = planner.not_cars(local, loc.pose) if hasattr(planner, 'not_cars') else local
+            loc.update(wall, (vx * dt, (vy + wz * LIDAR_FWD) * dt, wz * dt))
             if adapt and loc.bad_scans == 0 and loc.quality >= 0.6:
                 sg.update(before, loc.pose, cmd, dt, LIDAR_FWD)
         ex, ey, eth = loc.pose

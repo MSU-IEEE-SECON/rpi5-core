@@ -298,6 +298,25 @@ class PathLap:
         self._remember(np.unique(np.round(quad / c).astype(int), axis=0) * c + 0.5 * c,
                        cam_xy, pose)
 
+    def not_cars(self, local_pts, lidar_pose, pad=3):
+        """LiDAR points (rover-aligned frame) minus those within `pad` cells of a mapped car, for the
+        wall matching. Board runs 5-8 (Nov 21): from the top-left corner, cars by the left wall and by
+        the rail in the right lane hid both walls, and their faces (parallel to the walls, 8-10 in in
+        front) were matched as walls: the pose jumped 4 in and the rover strafed into the cars."""
+        if lidar_pose is None or not len(local_pts) or not (self.grid >= self.p.hits).any():
+            return local_pts
+        x, y, th = lidar_pose
+        c, s = math.cos(th), math.sin(th)
+        w = local_pts @ np.array([[c, s], [-s, c]]) + [x, y]
+        ix = np.clip((w[:, 0] / self.p.cell).astype(int), 0, self.grid.shape[0] - 1)
+        iy = np.clip((w[:, 1] / self.p.cell).astype(int), 0, self.grid.shape[1] - 1)
+        car = np.zeros(len(w), bool)
+        for dx in range(-pad, pad + 1):
+            for dy in range(-pad, pad + 1):
+                car |= self.grid[np.clip(ix + dx, 0, self.grid.shape[0] - 1),
+                                 np.clip(iy + dy, 0, self.grid.shape[1] - 1)] >= self.p.hits
+        return local_pts[~car]
+
     def obstacles(self):
         ix, iy = np.nonzero(self.grid >= self.p.hits)
         return np.stack([(ix + 0.5) * self.p.cell, (iy + 0.5) * self.p.cell], 1)
@@ -538,7 +557,7 @@ class PathLap:
         y_out = A.Y_SEP + A.T + p.half_len + 0.01         # body clear of the pit separator
         tx = self.start_x if tx is None else tx
         v_tgt = p.speed
-        if abs(tx - x) > 0.01:
+        if abs(tx - x) > 0.02:
             v_tgt = p.squeeze_speed if y > y_out - 0.04 else p.speed
             _, car_y = self._start_target(x, y)
             # brake for the car only once the body is out and can strafe: stopping below y_out
@@ -550,7 +569,10 @@ class PathLap:
             v_tgt = 0.0
         self.v = min(self.v + dv, v_tgt) if v_tgt > self.v else max(self.v - 2 * dv, v_tgt)
         err_x = (tx if y > y_out else self.start_x) - x
-        vb = np.array([max(-p.max_strafe, min(p.max_strafe, p.k_lat * err_x)), self.v])
+        lat = p.k_lat * err_x
+        if abs(err_x) > 0.02:   # 1-2 cm off asked for 0.03 m/s, which the motors ignore: sim stalled 140 s
+            lat = math.copysign(max(abs(lat), p.wp_min_speed), err_x)
+        vb = np.array([max(-p.max_strafe, min(p.max_strafe, lat)), self.v])
         c, s = math.cos(th), math.sin(th)
         vx = c * vb[0] + s * vb[1]
         vy = -s * vb[0] + c * vb[1]

@@ -279,3 +279,19 @@ def test_run12_layout_keeps_half_an_inch_from_car_b():
         assert not PL._rect_hits(pts['B'], np.array([pose[0]]), np.array([pose[1]]), np.array([pose[2]]),
                                  pl.p.half_len + IN / 2, pl.p.half_wid + IN / 2)[0], (state, pose)
     assert pl.laps_done >= 1
+
+
+def test_wall_matching_ignores_points_on_mapped_cars():
+    """Board runs 5-8: car faces parallel to the walls were matched as walls. Points on mapped cars
+    are left out of the wall matching; wall points stay."""
+    pl = PL.PathLap()
+    pl.reset((A.LANE_L, 2.20, -math.pi / 2))
+    car = np.array([[x, y] for x in np.arange(0.24, 0.29, 0.01) for y in np.arange(1.86, 2.00, 0.01)])
+    for _ in range(4):
+        pl._remember(car, (A.LANE_L, 2.20))
+    lidar = (A.LANE_L, 2.10, -math.pi / 2)                     # facing down the left lane
+    world = np.vstack([car[::3], [[A.X0, y] for y in np.arange(1.5, 2.0, 0.05)]])
+    c, s = math.cos(lidar[2]), math.sin(lidar[2])
+    local = (world - lidar[:2]) @ np.array([[c, -s], [s, c]])
+    kept = pl.not_cars(local, lidar)
+    assert len(kept) == 10                                      # the 10 wall points, no car points

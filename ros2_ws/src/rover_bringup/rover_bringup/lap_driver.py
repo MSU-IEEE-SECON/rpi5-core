@@ -230,14 +230,15 @@ class LapDriver(Node):
         vx, vy, wz = self.cmd            # what the planner asked for (before scaling)
         mx, my, mz = self.odom if (self.odom and now - self.odom_t < 0.3) else (vx, vy, wz)
         before = self.loc.pose
-        self.loc.update(pts, (mx * dt, (my + mz * f) * dt, mz * dt))
+        wall_pts = self.planner.not_cars(pts, self.loc.pose) if self.planner_name == 'path' else pts
+        self.loc.update(wall_pts, (mx * dt, (my + mz * f) * dt, mz * dt))
         if self.loc.bad_scans == 0 and self.loc.quality >= 0.6:
             self.gain.update(before, self.loc.pose, (vx, vy, wz), dt, f)
         if self.loc.bad_scans > 4:
             # lost track (fast turn, clutter): search around where it should be before giving up
             self.stop()
             px, py, pth = self.loc.pose
-            pose, q = self.loc.global_search(pts, (px - 0.25, px + 0.25), (py - 0.25, py + 0.25),
+            pose, q = self.loc.global_search(wall_pts, (px - 0.25, px + 0.25), (py - 0.25, py + 0.25),
                                              (math.degrees(pth) - 40, math.degrees(pth) + 40),
                                              step=0.04, th_step=5.0)
             if pose is not None and q >= 0.6 and A.X0 < pose[0] < A.X1 and A.T < pose[1] < A.Y_TOP:
