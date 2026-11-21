@@ -231,3 +231,24 @@ def test_own_body_is_never_mapped():
     for _ in range(5):
         pl._remember(wheels, (A.LANE_R, 1.40), pose)
     assert len(pl.obstacles()) == 0
+
+
+def test_next_lap_reuses_the_remembered_pivot():
+    """Bowen, Nov 21: cars don't move between laps, so remember the turn. Board run 11 re-searched
+    every scan (6-7 s each on the Pi) and crawled through lap 3."""
+    pl = PL.PathLap(PL.PathParams(pit_after=0))
+    pl.reset((A.LANE_R, 1.40, math.pi / 2))
+    car = np.array([[x, y] for x in np.arange(0.92, 1.04, 0.01) for y in np.arange(1.78, 1.93, 0.01)])
+    for _ in range(4):
+        pl._remember(car, (A.LANE_R, 1.40))
+    first = pl._corner_turn(0, A.LANE_R, 1.45)
+    n = [0]
+    sweep = pl._sweep
+
+    def counted(*a):
+        n[0] += 1
+        return sweep(*a)
+    pl._sweep = counted
+    again = pl._corner_turn(0, A.LANE_R, 1.47)                # next lap, a little further on
+    assert first and again and np.allclose(first[-1][:2], again[-1][:2])   # same pivot point
+    assert n[0] <= 12                                          # checked (a full search is hundreds)

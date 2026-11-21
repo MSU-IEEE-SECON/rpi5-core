@@ -27,6 +27,7 @@ from rover_bringup.path_lap import PathLap, SpeedGain  # noqa: E402
 IN = A.IN
 LIDAR_FWD = 0.102         # LiDAR ahead of the rover centre (measured Nov 14)
 BODY_HL, BODY_HW = 0.127, 0.13  # true body half length / width (10 x 10.2 in, measured Nov 14)
+DEADBAND = float(os.environ.get('SIM_DEADBAND', 0.0))   # m/s: board run 11 sat still at 0.02-0.05
 CAR = (0.09, 0.13)        # toy car footprint (m)
 
 
@@ -195,6 +196,8 @@ def run(seed=0, noise=0.01, gain=None, params=None, plot=None, verbose=False, ti
         # true motion
         nr = np.random.default_rng(int(t * 10) + 13 + seed)
         a = 1.0 if lag <= 0 else min(1.0, dt / lag)
+        if math.hypot(vx, vy) < DEADBAND:   # real motors: too small a speed command doesn't move them
+            vx = vy = 0.0
         new = [vel[0] + (vx * g[0] - vel[0]) * a, vel[1] + (vy * g[1] - vel[1]) * a,
                vel[2] + (wz * g[2] - vel[2]) * a]
         jerk.append(math.hypot(new[0] - vel[0], new[1] - vel[1]) / dt)

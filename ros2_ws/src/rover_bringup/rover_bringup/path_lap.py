@@ -19,7 +19,6 @@
 
 Poses are the ROVER CENTRE (x, y, th) in board metres (see arena.py).
 """
-import itertools
 import math
 from dataclasses import dataclass
 
@@ -85,6 +84,9 @@ class PathParams:
     pivot_turns: bool = True
     turn_trigger: float = 0.8      # m before the corner the turn is planned
     k_head_wp: float = 3.0         # 1/s heading gain for waypoint moves and pivots
+    wp_min_speed: float = 0.08     # m/s: slowest approach to a stop (planned; sent / gain ~1.2). 0.02-0.05 didn't move the real
+                                   # motors, and it sat 1.5-2.5 s at every stop (board run 11)
+    wp_tol: float = 0.02           # m: close enough to a stop point
     max_wz_wp: float = 1.6         # rad/s pivot rate limit
 
 
@@ -225,6 +227,9 @@ class PathLap:
         self.pit_done = False
         self.turned = 3               # corner (leg) of the last pivot turn: don't plan it again (the
                                       # start leg comes out past corner 3)
+        self.turn_fail = None         # (leg, x, y) of the last pivot search that found nothing
+        self.turn_plans = {}          # corner -> (pivot point, lane position it passed cars at):
+                                      # cars stay put, so the next lap tries the same turn first
         self.after_turn = False       # just pivoted: the projection may not go back onto the arc
         if pose is not None and not self.start_leg:
             self.k = self._project(pose[0], pose[1], None)
@@ -408,8 +413,13 @@ class PathLap:
             self.pit_t = 0.0
             return self._pit_step(pose, dt)
         leg = self._leg(self.s[self.k])
-        if p.pivot_turns and leg != self.turned and not (pit_lap and leg == 2):  # turn 2 of a pit lap is the pit
+        # pivot search: after one that found nothing, wait until the rover has moved 5 cm (board run
+        # 11: a blocked lane made it search every scan, 6-7 s each on the Pi, and the rover crawled)
+        tf = self.turn_fail
+        if (p.pivot_turns and leg != self.turned and not (pit_lap and leg == 2)  # turn 2 of a pit lap is the pit
+                and not (tf and tf[0] == leg and math.hypot(x - tf[1], y - tf[2]) < 0.05)):
             wps = self._corner_turn(leg, x, y)
+            self.turn_fail = None if wps else (leg, x, y)
             if wps:
                 self.pit, self.wp_mode, self.wp_k, self.turned = wps, 'turn', self.k, leg
                 self.pit_v = self.v * self.T[self.k]
@@ -556,6 +566,8 @@ class PathLap:
         if not ok.any():
             return None
         C, cost = C[ok], (np.abs(uu) + np.abs(ww))[ok]
+        near = np.hypot(*(STATIC_PTS - (c0 + pos) / 2).T) < np.hypot(*(c0 - pos)) / 2 + 0.9
+        self._static, self._memo = STATIC_PTS[near], {}
         o = self.obstacles()
         o = o[np.hypot(o[:, 0] - c0[0], o[:, 1] - c0[1]) < 1.2] if len(o) else o
         th_a, th_b = math.atan2(a[1], a[0]), math.atan2(b[1], b[0])
@@ -571,25 +583,56 @@ class PathLap:
         else:
             dmin = np.full(len(C), np.inf)
         cost = cost + np.where((C - pos) @ a < 0.0, 10.0, 0.0)   # don't go back
+
+        def paths(c, lanes):
+            yield [pos, c]
+            yield [pos, pos + ((c - pos) @ b) * b, c]            # strafe first, then straight
+            yield [pos, pos + ((c - pos) @ a) * a, c]            # or straight past a car, then strafe
+            for lb in lanes:   # or strafe to a lane position clear of a car, straight past it, strafe to c
+                q = pos + (lb - pos @ b) * b
+                yield [pos, q, q + ((c - pos) @ a) * a, c]
+
+        def first_clear(c, lanes, clear):
+            for path in paths(c, lanes):
+                if all(self._sweep_clear(path[k], path[k + 1], th_a, o, clear) for k in range(len(path) - 1)):
+                    return path
+            return None
+
+        found = None
+        if i in self.turn_plans:                 # the turn that worked last lap, if still clear
+            c, lb = self.turn_plans[i]
+            dc = np.min(np.hypot(*(o - c).T)) if len(o) else np.inf
+            for clear in (p.car_clear, 0.01):
+                if found is None and (c - pos) @ a >= 0.0 and dc > r + clear:
+                    path = first_clear(c, [] if lb is None else [lb], clear)
+                    found = path and (c, path)
+        # lane positions (along b) for the strafe-past-a-car approach, 0.5 cm apart (gaps can be 1 cm
+        # wide), kept only if the rover can strafe there and drive straight at least to the nearest
+        # pivot point: checked once here, so a blocked lane ends the search quickly
+        reach = max(0.0, float(np.min((C - pos) @ a)))
+        lanes = []
+        for dl in sorted(np.arange(-0.30, 0.301, 0.005), key=abs) if found is None else []:
+            q = pos + dl * b
+            if self._sweep_clear(pos, q, th_a, o, 0.01) and self._sweep_clear(q, q + reach * a, th_a, o, 0.01):
+                lanes.append(pos @ b + dl)
         for clear in (p.car_clear, 0.01):
             for j in np.argsort(np.where(dmin > r + clear, cost, np.inf))[:40]:
-                if not dmin[j] > r + clear:
+                if found is not None or not dmin[j] > r + clear:
                     break
-                c = C[j]
-                side = pos + ((c - pos) @ b) * b                     # strafe first, then straight
-                up = pos + ((c - pos) @ a) * a                       # or straight past a car, then strafe
-                # or strafe to a lane position clear of a car, straight past it, strafe to c
-                shifted = ([pos, q, q + ((c - pos) @ a) * a, c]
-                           for q in (pos + dl * b for dl in sorted(np.arange(-0.12, 0.121, 0.005), key=abs)))
-                for path in itertools.chain(([pos, c], [pos, side, c], [pos, up, c]), shifted):
-                    if all(self._sweep_clear(path[k], path[k + 1], th_a, o, clear)
-                           for k in range(len(path) - 1)):
-                        wps = [(float(q[0]), float(q[1]), th_a, 0) for q in path[1:]]
-                        wps.append((float(c[0]), float(c[1]), th_b, 0))
-                        if i == 3:
-                            wps.append(self._exit_strafe(c, c0, a, b, th_b, o))
-                        return wps
-        return None
+                path = first_clear(C[j], lanes, clear)
+                found = path and (C[j], path)
+        self._memo = None
+        if not found:
+            return None
+        c, path = found
+        self.turn_plans[i] = (c, float(path[1] @ b) if len(path) == 4 else None)
+        wps = [(float(q[0]), float(q[1]), th_a, 0) for q in path[1:]]
+        wps.append((float(c[0]), float(c[1]), th_b, 0))
+        if i == 3:
+            self._memo = {}
+            wps.append(self._exit_strafe(c, c0, a, b, th_b, o))
+            self._memo = None
+        return wps
 
     def _exit_strafe(self, c, c0, a, b, th_b, o):
         """After an early pivot: sideways (along a, facing b) to the lane position nearest the
@@ -604,12 +647,24 @@ class PathLap:
         return (float(q[0]), float(q[1]), th_b, 0)
 
     def _sweep_clear(self, p0, p1, th, o, clear):
-        """Body at heading th moved in a straight line p0 -> p1 misses walls, rail and the cars o."""
+        """Body at heading th moved in a straight line p0 -> p1 misses walls, rail and the cars o.
+        Inside a pivot search, results are remembered (many approach paths share segments) and only
+        the walls near the corner are checked."""
+        memo = getattr(self, '_memo', None)
+        key = (round(p0[0], 3), round(p0[1], 3), round(p1[0], 3), round(p1[1], 3), round(th, 3), clear)
+        if memo is not None and key in memo:
+            return memo[key]
+        ok = self._sweep(p0, p1, th, o, clear, self._static if memo is not None else STATIC_PTS)
+        if memo is not None:
+            memo[key] = ok
+        return ok
+
+    def _sweep(self, p0, p1, th, o, clear, static):
         p = self.p
         n = max(2, int(np.hypot(*(p1 - p0)) / 0.02) + 1)
         q = p0 + np.linspace(0, 1, n)[:, None] * (p1 - p0)
         th = np.full(n, th)
-        if _rect_hits(STATIC_PTS, q[:, 0], q[:, 1], th, p.half_len + p.wall_clear,
+        if _rect_hits(static, q[:, 0], q[:, 1], th, p.half_len + p.wall_clear,
                       p.half_wid + p.wall_clear).any():
             return False
         return not (len(o) and _rect_hits(o, q[:, 0], q[:, 1], th, p.half_len + clear,
@@ -632,7 +687,8 @@ class PathLap:
         stop = (park or nxt is None or abs(wrap(nxt[2] - hd)) > 0.01 or abs(wrap(hd - th)) > 0.1
                 or abs(wrap(math.atan2(nxt[1] - ty, nxt[0] - tx) - math.atan2(d[1], d[0]))) > 0.3)
         passed = not stop and dist < 0.02
-        if passed or (dist < 0.012 and np.hypot(*self.pit_v) < 0.03 and abs(wrap(hd - th)) < 0.05):
+        tol = 0.012 if park or nxt is None else p.wp_tol     # parking spots stay exact
+        if passed or (dist < tol and abs(wrap(hd - th)) < 0.05):
             if park and self.pit_t < p.pit_wait:
                 self.pit_t += dt                            # stopped in the bay
                 state = 'PIT_STOP'
@@ -667,7 +723,7 @@ class PathLap:
         fwd = abs(d @ np.array([math.cos(th), math.sin(th)])) > 0.9 * dist
         v_max = p.speed if (self.wp_mode == 'turn' and fwd) else p.pit_speed
         v_end = 0.0 if stop else v_max
-        want = (d / dist * min(v_max, max(v_end, 0.02, 2.0 * dist)) if dist > 0.004 and state != 'PIT_STOP'
+        want = (d / dist * min(v_max, max(v_end, p.wp_min_speed, 2.0 * dist)) if dist > 0.004 and state != 'PIT_STOP'
                 else np.zeros(2))
         dv = want - self.pit_v
         n = float(np.hypot(*dv))
