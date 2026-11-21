@@ -226,7 +226,8 @@ def run(seed=0, noise=0.01, gain=None, params=None, plot=None, verbose=False, ti
            'passable': all(passable(c) for c in cars),
            'accel_p95': round(float(np.percentile(jerk, 95)), 2) if jerk else 0,
            'states': states, 'pit_s': round(pit_steps * dt, 1),
-           'pit_bay': round(pit_frac, 2) if pit_steps else None}
+           'pit_bay': round(pit_frac, 2) if pit_steps else None,
+           'end_bay': round(bay_fraction(pose, planner.p.pit_bay_x), 2)}   # parked at the finish
     if plot:
         draw(plot, trace, cars, out)
     if verbose:

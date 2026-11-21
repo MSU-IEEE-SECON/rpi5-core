@@ -203,3 +203,31 @@ When a car's far end is within 0.30 m (`end_turn_zone`) of the rail end and the 
 - The same problem at the bottom-left turn (left lane into the bottom crossing) in laps 1 and 3.
   The maneuver is only for the far-end right turn.
 
+
+## Part 4: finish parked in the pit bay
+
+### Plan
+Bowen, after the first board run of 9770db2 ("good so far"): the rover has to finish in the
+same place it pitted. Rules: end in the assigned pit box, more than 75% inside, for 15 points.
+
+### Change (`path_lap.py`)
+In the last lap, the planner uses the same pit entry in place of turn 2: straight down the left
+lane, across, and in nose first through the left opening to bay 2. Once parked, the run is DONE
+(laps = 3). It doesn't pivot or drive out. `pit_after: 0` turns off both the pit stop and the
+finish. New test: `test_last_lap_finishes_parked_in_the_pit_bay`. The sim now also records how
+much of the body is in the bay at the finish (`end_bay`).
+
+### Sim
+| Bench | Runs | Finished in bay | Body in bay, min | Wall contacts | Time, median |
+|---|---|---|---|---|---|
+| 3 random cars + pit | 40 | 40/40 | 91% (39 of 40 fully in) | 0 | 142 / 144 s (passable / not) |
+| Empty board | 16 | 16/16 | 100% | 0 | 111 s |
+
+- The finish adds about 8 s compared with part 3 (134 / 137 s before, 103 s empty).
+- Car contact is unchanged: median 16 / 224 steps (passable / not).
+- Unit tests: 61 passed, 1 skipped, 1 failed (the old dashboard test).
+
+### Not tested
+- On the board. The commit isn't deployed yet: Ethernet was unplugged.
+- Whether the lap timer stops at the start line or at the finish in the bay. The rules don't say,
+  so check the Game Manual.

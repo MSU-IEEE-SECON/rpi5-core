@@ -97,6 +97,26 @@ def test_pit_stop_in_lap_two_enters_left_parks_in_bay_two_and_exits_right():
     assert pl.laps_done == 2 and pl.pit_done
 
 
+def test_last_lap_finishes_parked_in_the_pit_bay():
+    """Bowen, Nov 20: finish in the same place it pitted. Lap 3 ends in bay 2, not at the start."""
+    pl = PL.PathLap()
+    pose = [A.LANE_L, 1.40, -math.pi / 2]
+    pl.reset(tuple(pose))
+    pl.progress, pl.laps_done, pl.pit_done = 2.5 * pl.L, 2, True     # lap 3, left lane
+    seen = []
+    for _ in range(2000):
+        vx, vy, wz, state, _ = pl.step(tuple(pose), np.zeros((0, 2)), 0.1)
+        seen.append(state)
+        if state == 'DONE':
+            break
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        pose = [pose[0] + (c * vx - s * vy) * 0.1, pose[1] + (s * vx + c * vy) * 0.1, pose[2] + wz * 0.1]
+    runs = [st for i, st in enumerate(seen) if i == 0 or st != seen[i - 1]]
+    assert runs == ['PATH', 'PIT', 'DONE']
+    assert abs(pose[0] - 24 * A.IN) < 0.012 and abs(pose[1] - pl.p.pit_park_y) < 0.012
+    assert abs(PL.wrap(pose[2] + math.pi / 2)) < 0.05 and pl.laps_done == 3
+
+
 def test_start_leg_does_not_stall_below_the_opening():
     """Nov 20, after the pit: map cells near the right wall just above the opening left no room,
     and the start leg stopped below the opening, where it can't strafe, for good."""

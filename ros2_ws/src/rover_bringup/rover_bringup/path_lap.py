@@ -371,7 +371,9 @@ class PathLap:
                 ds -= self.L                                    # moved backwards a bit
             self.progress += ds
             self.laps_done = max(self.laps_done, int(self.progress // self.L))
-        if (0 < p.pit_after <= p.laps and not self.pit_done and self.laps_done == p.pit_after - 1
+        # the pit in lap pit_after, and again at the end of the last lap to finish parked in the bay
+        last = self.pit_done and self.laps_done == p.laps - 1
+        if (0 < p.pit_after <= p.laps and (last or (not self.pit_done and self.laps_done == p.pit_after - 1))
                 and self._leg(self.s[self.k]) == 2 and y < A.RAIL_Y0 + p.half_len - 0.01):
             # left lane, heading down, the front already below the rail end: cars sit above it,
             # so nothing is ahead. Straight down until the whole body is below them too, across
@@ -384,6 +386,8 @@ class PathLap:
             self.pit = [(x, y_hold, D, 0), (x_in, y_hold, D, 0), (x_in, ya, D, 0), (bx, ya, D, 0),
                         (bx, p.pit_park_y, D, 1), (bx, ya, D, 0), (x_turn, ya, D, 0),
                         (x_turn, ya, U, 0), (START_X, ya, U, 0)]
+            if last:
+                self.pit = self.pit[:4] + [(bx, p.pit_park_y, D, 0)]   # in and parked: done
             self.wp_mode = 'pit'
             self.pit_v = self.v * self.T[self.k]           # board-frame velocity, ramped
             self.pit_t = 0.0
@@ -569,6 +573,10 @@ class PathLap:
                     return 0.0, 0.0, 0.0, 'TURN', {'laps': self.laps_done, 'leg': 1, 'offset': 0.0,
                                                    'progress': round(self.progress, 2),
                                                    'obstacles': int((self.grid >= p.hits).sum())}
+                if not self.pit and self.pit_done:          # parked after the last lap
+                    self.pit, self.laps_done, self.progress = None, p.laps, p.laps * self.L
+                    self.v = 0.0
+                    return 0.0, 0.0, 0.0, 'DONE', {'laps': self.laps_done, 'leg': None}
                 if not self.pit:                            # below the right opening: drive out
                     self.pit, self.pit_done = None, True
                     # lap 2 ends at the pit (it replaces turn 2): lap 3 is a full lap from here
