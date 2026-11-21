@@ -328,3 +328,90 @@ Unit tests: 70 passed.
 ## 7. Not tested
 - 264e250 on the rover. The sim can't reproduce the localization jumps (box cars, clean LiDAR), so
   the fix for runs 5, 6 and 8 is not yet confirmed.
+
+---
+
+# Part 5: car C, the IMU, and "it keeps hitting the second car" (3627d45 to ce2679c)
+
+## 1. Planned
+- Fix the rover driving into car C (board map: A (42.5, 51.5), B (16.25, 75.5), C (32, 75.5) in).
+- Use the BNO055 IMU.
+- Check that `/odom` is used, and find where its turn rate comes from.
+
+## 2. What happened
+- **Car C (run 11, 264e250):**
+  - Up the right lane, the top-right turn took over at y 57.5 in, beside car A.
+  - It strafed at once to x 38.4 in and drove up past C; the rover's left side was at 33.3 in,
+    C's right edge at 33.75 in.
+- **Firmware (esp32-firmware 440aff0, read with the dashboard's `fwinfo`):**
+  - `/odom`'s turn rate is from the wheel encoders only.
+  - `/imu` is `sensor_msgs/Imu` at 50 Hz, from the BNO055 in IMUPLUS (no magnetometer).
+  - Its gyro rate is in deg/s, not rad/s (Adafruit `getVector(VECTOR_GYROSCOPE)`).
+- **Lap log on 80d5ef6:**
+  - `/odom` fresh at 9-20 Hz, its turn rate tracking the LiDAR's.
+  - The IMU calibrated on the first pivot: scale +0.93 to +0.98.
+- **After the first lap launch following a reboot:** the ESP32 link retried 39 times, and `/imu`
+  and `/wheel_speeds` were missing. Restarting laps fixed it.
+- **Runs 3, 5, 7, 9 on 80d5ef6 (all stopped by hand).** Mapped cars:
+  - left wall near (6-10, 46-50);
+  - right lane by the rail, near end (28-32, 47-51);
+  - right lane by the rail, far end (27-33, 73-77).
+
+  The top-right turn drove up at x 0.93-0.96 m (36.6-37.8 in), into the second car. Run 2 (other
+  layout) finished in 118.7 s.
+
+## 3. Why
+- **Car C:** the corner planner could strafe only at the start (beside A) or at the end (through
+  C). It never tried the gap between them, so it fell back to 0.4 in clearance.
+- **Second car:** the turn was planned on a partial view of the car, then followed with no re-check.
+  - With the end-of-run map, the search picks x 1.02 m, which clears.
+  - The sim never showed this: its cars are boxes that are mapped whole as soon as they're in view.
+- **IMU:** with deg/s readings the learned scale would be about 1/57. My first version only accepted
+  0.7-1.4, so it would never have switched on (caught by reading the firmware, before a board run).
+- **Getting "worse":** today's failures came from harder layouts the sim can't reproduce (partial
+  car views, localization jumps), plus many changes deployed in one day without a fixed set of
+  board checks.
+
+## 4. Keep doing
+- Read the firmware before using a sensor (`fwinfo`).
+- Reproduce each board failure in a unit test that fails without the fix (`test_turn_is_planned_again_when_more_of_a_car_is_mapped`).
+
+## 5. Change (done)
+- **3627d45:** turn approaches can drive straight, strafe in the gap, then go on. The top-right pivot
+  keeps the LiDAR 15 cm from the top wall (9.5 cm was under its 12 cm minimum range).
+- **c5cab9a, 80d5ef6:**
+  - IMU heading: it learns sign and scale from good LiDAR turns, and uses the fused orientation
+    (gyro rate only as a fallback, deg/s allowed).
+  - A poor scan whose heading disagrees with the IMU by more than 3.4 deg is re-solved with the
+    heading held.
+  - The log shows `/odom` freshness and the turn rate from the LiDAR, `/odom` and the gyro.
+- **a3cbcc3:** during a turn, the planned path is re-checked every step against the current map
+  (along the planned lines, no margin). If a car is inside it, the turn is planned again.
+  - A first version (1 cm margin, swept from the rover's own position) re-planned far too often:
+    the mid-lane car in setup 4 was hit in 12 of 12 sim runs. Dropped.
+- **ce2679c:** straights 0.26 m/s (was 0.28), turn moves 0.20 m/s (was 0.28). Bowen: 2:20 is enough.
+
+**Sim results at ce2679c (dead band 0.06 m/s):**
+
+| Bench | Result |
+|---|---|
+| Two cars by the rail, 20 runs | no car touched; median 106 s |
+| Car C layout | C never within 0.5 in; one 1-step wall touch in 20 runs |
+| Car B layout, setup 4, far corner | as before, 0 wall contacts |
+| Random cars, 40 runs | all OK; slowest 130 s |
+
+Board runs have been 5-10 s slower than the sim.
+
+## 6. Next steps
+1. Deploy ce2679c and rerun the two-cars-by-the-rail layout. Watch `replans=` in the log. (Bowen + Claude)
+2. **A fixed set of 4 board layouts**, run on every version: easy, car B, slalom (car C), and two
+   cars by the rail. (Bowen places, Claude adds them to the board map)
+3. Make the sim map cars partially (some faces missing, cars appearing gradually), so it catches
+   what the board shows. (Claude)
+4. Add the same re-check to the pit sequence. (Claude)
+5. Car A above the start opening is still brushed after the pit stop in the sim (start leg). (Claude)
+
+## 7. Not tested
+- a3cbcc3 and ce2679c on the rover.
+- The IMU's effect on the top-left-corner failures (runs 5, 6, 8 of part 4): the sim can't
+  reproduce them.
