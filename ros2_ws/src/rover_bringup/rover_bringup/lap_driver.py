@@ -171,8 +171,12 @@ class LapDriver(Node):
     def on_imu(self, msg):
         o, w = msg.orientation, msg.angular_velocity
         has_q = msg.orientation_covariance[0] != -1.0 and (o.x, o.y, o.z, o.w) != (0.0, 0.0, 0.0, 0.0)
-        self.imu.feed(time.monotonic(), rate=float(w.z),
-                      qyaw=quat_yaw(o.x, o.y, o.z, o.w) if has_q else None)
+        # the firmware's fused orientation (BNO055 IMUPLUS) is in radians; its gyro rate comes from
+        # Adafruit getVector(VECTOR_GYROSCOPE), which is in deg/s, so it is only the fallback
+        if has_q:
+            self.imu.feed(time.monotonic(), qyaw=quat_yaw(o.x, o.y, o.z, o.w))
+        else:
+            self.imu.feed(time.monotonic(), rate=float(w.z))
         if not self.imu_logged:
             self.imu_logged = True
             self.get_logger().info(f'IMU first message: gyro z {w.z:+.3f} rad/s, orientation '

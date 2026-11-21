@@ -1,8 +1,8 @@
 """IMU heading for the localizer (BNO055 on the ESP32, /imu). No ROS, so it can be tested off the robot.
 
-It integrates the gyro's yaw rate (works in any BNO055 fusion mode and isn't thrown off by the
-magnetometer near the motors), or uses the orientation's yaw when the rate isn't filled in. The
-mounting is not assumed: during the first turns, while the LiDAR match is good, it compares its
+It uses the orientation's yaw changes (the firmware runs the BNO055 in IMUPLUS: gyro + accelerometer,
+no magnetometer), or integrates the gyro's yaw rate when there is no orientation. The units of the
+rate are not assumed either (the firmware's is deg/s). The mounting is not assumed: during the first turns, while the LiDAR match is good, it compares its
 own heading change with the LiDAR's and learns the sign and scale. Only then is it used.
 """
 import math
@@ -66,7 +66,8 @@ class ImuHeading:
         if self.turned >= self.need_turn and self.sxx > 0 and self.syy > 0:
             corr = self.sxy / math.sqrt(self.sxx * self.syy)
             k = self.sxy / self.sxx
-            self.scale = k if abs(corr) >= self.min_corr and 0.7 <= abs(k) <= 1.4 else None
+            ok_k = 0.7 <= abs(k) <= 1.4 or 0.7 <= abs(k) * 57.2958 <= 1.4   # rad or deg readings
+            self.scale = k if abs(corr) >= self.min_corr and ok_k else None
 
     def dth(self, raw_dth):
         """Calibrated heading change for the localizer, or None (not calibrated / no data)."""
