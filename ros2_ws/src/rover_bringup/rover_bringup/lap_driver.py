@@ -355,8 +355,9 @@ class LapDriver(Node):
         fresh = self.odom is not None and time.monotonic() - self.odom_t < 0.3
         o = ('odom=(%+.2f,%+.2f,%+.2f) %.0fHz' % (*self.odom, self.odom_hz) if fresh
              else 'odom=STALE %.0fHz' % self.odom_hz)
-        return (o + ' turn lidar=%+.2f odom=%s gyro=%+.2f imu=%s' % (
-            self.turns[0], '%+.2f' % self.odom[2] if fresh else '-', self.turns[1], self.imu.status()))
+        return (o + ' turn lidar=%+.2f odom=%s gyro=%+.2f imu=%s replans=%d' % (
+            self.turns[0], '%+.2f' % self.odom[2] if fresh else '-', self.turns[1], self.imu.status(),
+            getattr(self.planner, 'turn_replans', 0)))
 
     def _dump_obstacles(self, why):
         """Save what the planner thought was in the way (for analysis after a run)."""

@@ -295,3 +295,28 @@ def test_wall_matching_ignores_points_on_mapped_cars():
     local = (world - lidar[:2]) @ np.array([[c, -s], [s, c]])
     kept = pl.not_cars(local, lidar)
     assert len(kept) == 10                                      # the 10 wall points, no car points
+
+
+def test_turn_is_planned_again_when_more_of_a_car_is_mapped():
+    """Board, Nov 21 (runs 3-9): the top-right turn was planned on a partial view of the second car
+    (by the rail, far end of the right lane), then followed blindly into it."""
+    IN = A.IN
+    car = np.array([[x, y] for x in np.arange(30.25 * IN, 33.75 * IN, 0.005)
+                    for y in np.arange(72.95 * IN, 78.05 * IN, 0.005)])
+    seen = car[car[:, 0] < 31.5 * IN]                  # first view: only the rail-side part
+    pl = PL.PathLap(PL.PathParams(pit_after=0))
+    pose = [0.98, 1.40, math.pi / 2]
+    pl.reset(tuple(pose))
+    pl.turned, pl.progress = 3, 0.3
+    for _ in range(4):
+        pl._remember(seen, (0.98, 1.45))
+    for i in range(300):
+        pts = car if i >= 8 else np.zeros((0, 2))      # the rest of the car shows up a moment later
+        vx, vy, wz, state, _ = pl.step(tuple(pose), pts, 0.1)
+        if pose[0] < 0.75:
+            break
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        pose = [pose[0] + (c * vx - s * vy) * 0.1, pose[1] + (s * vx + c * vy) * 0.1, PL.wrap(pose[2] + wz * 0.1)]
+        assert not PL._rect_hits(car, np.array([pose[0]]), np.array([pose[1]]), np.array([pose[2]]),
+                                 pl.p.half_len, pl.p.half_wid)[0], (i, state, pose)
+    assert pl.turn_replans >= 1

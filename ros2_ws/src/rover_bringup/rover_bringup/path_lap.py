@@ -235,6 +235,8 @@ class PathLap:
                                       # start leg comes out past corner 3)
         self.turn_fail = None         # (leg, x, y) of the last pivot search that found nothing
         self.wp_from = None           # waypoint moves: the waypoint the current move started from
+        self.turn_replans = 0         # turns planned again because a newly mapped car was in the way
+        self.turn_from = None         # where the current turn was planned from (its first move's start)
         self.turn_plans = {}          # corner -> (pivot point, lane position it passed cars at):
                                       # cars stay put, so the next lap tries the same turn first
         self.after_turn = False       # just pivoted: the projection may not go back onto the arc
@@ -405,6 +407,16 @@ class PathLap:
             return 0.0, 0.0, 0.0, 'DONE', {'laps': self.laps_done, 'leg': None}
         lidar = (x + p.lidar_fwd * math.cos(th), y + p.lidar_fwd * math.sin(th))
         self._remember(np.asarray(obstacle_pts, float).reshape(-1, 2), lidar, pose)
+        if self.pit is not None and self.wp_mode == 'turn' and not self._turn_still_clear(x, y, th):
+            # a car mapped after the turn was planned is in the way (board, Nov 21: planned on a
+            # partial view of a car, then drove into it): plan the turn again from here, or hand
+            # back to the lane planner if there's none
+            self.turn_replans += 1
+            self.turn_plans.pop(self.turned, None)
+            wps = self._corner_turn(self.turned, x, y)
+            self.pit, self.wp_from, self.turn_from = wps, None, (x, y)
+            if wps is None:
+                self.after_turn = False
         if self.pit is not None:
             return self._pit_step(pose, dt)
         if self.start_leg:
@@ -459,6 +471,7 @@ class PathLap:
                 and not (tf and tf[0] == leg and math.hypot(x - tf[1], y - tf[2]) < 0.10)):
             wps = self._corner_turn(leg, x, y)
             self.turn_fail = None if wps else (leg, x, y)
+            self.turn_from = (x, y)
             if wps:
                 self.pit, self.wp_mode, self.wp_k, self.turned = wps, 'turn', self.k, leg
                 self.pit_v = self.v * self.T[self.k]
@@ -697,6 +710,25 @@ class PathLap:
             wps.append(self._exit_strafe(c, c0, a, b, th_b, o))
             self._memo = None
         return wps
+
+    def _turn_still_clear(self, x, y, th):
+        """The rest of the planned turn, along its planned lines (not from wherever the rover is
+        now: it is never exactly on them), still has no mapped car inside the body's path. Checked
+        with no margin: a 1 cm margin from the rover's own position re-planned turns all the time
+        near cars, from worse spots (sim, Nov 21)."""
+        o = self.obstacles()
+        if not len(o):
+            return True
+        r = math.hypot(self.p.half_len, self.p.half_wid) + 0.015
+        prev = np.array(self.wp_from if self.wp_from is not None else self.turn_from)
+        for k, w in enumerate(self.pit):
+            q = np.array(w[:2])
+            if np.hypot(*(q - prev)) > 0.005 and not self._sweep_clear(prev, q, w[2], o, 0.0):
+                return False
+            if k and abs(wrap(w[2] - self.pit[k - 1][2])) > 0.01 and np.min(np.hypot(*(o - q).T)) < r:
+                return False                                     # the pivot's turning circle
+            prev = q
+        return True
 
     def _exit_strafe(self, c, c0, a, b, th_b, o):
         """After an early pivot: sideways (along a, facing b) to the lane position nearest the
