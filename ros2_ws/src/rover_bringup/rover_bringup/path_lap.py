@@ -29,7 +29,8 @@ from rover_bringup import arena as A
 
 @dataclass
 class PathParams:
-    speed: float = 0.28            # m/s on the straights (0.20 before Nov 20 speed-up)
+    speed: float = 0.26            # m/s on the straights (0.20 before Nov 20, 0.28 Nov 20-21; Bowen: 2:20 is
+                                   # enough; 0.24 put the slowest sim run at 131 s, too close)
     corner_speed: float = 0.12     # m/s in the rounded corners
     squeeze_speed: float = 0.09    # m/s when the plan has to touch a car
     accel: float = 0.5             # m/s^2 speed change limit (smooth starts/stops)
@@ -83,6 +84,7 @@ class PathParams:
     pit_park_y: float = A.Y_SEP + A.T - 21.5 * A.IN  # rover centre parked: middle of the 11 in bay
     pit_wait: float = 2.0          # s stopped in the bay
     pit_speed: float = 0.22        # m/s in the pit (0.12 before the Nov 20 speed-up)
+    turn_speed: float = 0.20       # m/s on the straight moves of a corner turn (they pass cars closely)
     # 90-degree pivot turns at all 4 corners (Bowen, Nov 20, after notebook
     # SECON_End_Turn_Obstacle_Sim): the rounded turns swung the rear into cars next to the corners.
     # Near a corner: straight (heading held) to a pivot point whose turning circle misses walls,
@@ -822,7 +824,7 @@ class PathLap:
                     return self._start_step(pose, dt)
         # straight ahead at cruise speed; strafes and the pit at pit_speed
         fwd = abs(d @ np.array([math.cos(th), math.sin(th)])) > 0.9 * dist
-        v_max = p.speed if (self.wp_mode == 'turn' and fwd) else p.pit_speed
+        v_max = p.turn_speed if (self.wp_mode == 'turn' and fwd) else p.pit_speed
         v_end = 0.0 if stop else v_max
         want = (d / dist * min(v_max, max(v_end, p.wp_min_speed, 2.0 * dist))
                 if dist > 0.004 and state != 'PIT_STOP' else np.zeros(2))

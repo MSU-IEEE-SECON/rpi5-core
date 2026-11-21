@@ -18,7 +18,7 @@ lap_driver:
     adapt_speed: true        # learn real speed vs command and scale commands to match
     # --- racing line (planner: path) ---
     path_laps: 3
-    path_speed: 0.28         # straights (0.20 before the Nov 20 speed-up)
+    path_speed: 0.26         # straights (0.28 Nov 20-21; 2:20 is the target; turn moves 0.20 in path_lap.py)
     path_corner_speed: 0.12  # rounded corners
     path_squeeze_speed: 0.09 # when it has to brush past a car
     path_accel: 0.5          # m/s^2, smooth starts/stops
