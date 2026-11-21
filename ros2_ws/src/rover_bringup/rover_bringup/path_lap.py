@@ -13,6 +13,9 @@
   slowly, touching the car rather than a wall.
 * Smooth control: pure-pursuit style tracking of the shifted path, speed and
   acceleration limits.
+* Corners (Nov 20): by default not the rounded curve. Near each corner the rover drives straight
+  to a pivot point clear of walls, rail and cars, turns 90 deg in place and carries on
+  (`pivot_turns`). The rounded curve is the fallback when no pivot point is clear.
 
 Poses are the ROVER CENTRE (x, y, th) in board metres (see arena.py).
 """
@@ -26,10 +29,10 @@ from rover_bringup import arena as A
 
 @dataclass
 class PathParams:
-    speed: float = 0.20            # m/s on the straights
+    speed: float = 0.28            # m/s on the straights (0.20 before Nov 20 speed-up)
     corner_speed: float = 0.12     # m/s in the rounded corners
     squeeze_speed: float = 0.09    # m/s when the plan has to touch a car
-    accel: float = 0.35            # m/s^2 speed change limit (smooth starts/stops)
+    accel: float = 0.5             # m/s^2 speed change limit (smooth starts/stops)
     max_wz: float = 1.2            # rad/s
     max_strafe: float = 0.12       # m/s sideways
     k_lat: float = 2.5             # 1/s pull onto the (shifted) path
@@ -73,12 +76,16 @@ class PathParams:
     pit_aisle_y: float = A.Y_SEP + A.T - 10 * A.IN   # rover centre while strafing in the pit
     pit_park_y: float = A.Y_SEP + A.T - 21.5 * A.IN  # rover centre parked: middle of the 11 in bay
     pit_wait: float = 2.0          # s stopped in the bay
-    pit_speed: float = 0.12        # m/s in the pit
-    # far-end turn with a car near it (Bowen's notebook SECON_End_Turn_Obstacle_Sim, Nov 20): the
-    # rounded turn swung the rear into a car on the wall side at the end of the right lane. With a
-    # car whose far end is within `end_turn_zone` of the rail end, pass it in the rail-side gap with
-    # the heading held, pivot once the whole turning circle is past it, then rejoin the line.
-    end_turn_zone: float = 0.30    # m; 0 = off
+    pit_speed: float = 0.22        # m/s in the pit (0.12 before the Nov 20 speed-up)
+    # 90-degree pivot turns at all 4 corners (Bowen, Nov 20, after notebook
+    # SECON_End_Turn_Obstacle_Sim): the rounded turns swung the rear into cars next to the corners.
+    # Near a corner: straight (heading held) to a pivot point whose turning circle misses walls,
+    # rail and cars, pivot 90 deg, back on the racing line for the next straight.
+    pivot_turns: bool = True
+    turn_trigger: float = 0.8      # m before the corner the turn is planned
+    turn_pass_speed: float = 0.08  # m/s through a waypoint where the direction changes
+    k_head_wp: float = 3.0         # 1/s heading gain for waypoint moves and pivots
+    max_wz_wp: float = 1.6         # rad/s pivot rate limit
 
 
 def wrap(a):
@@ -136,6 +143,9 @@ def build_path(corners=CORNERS, step=0.01):
     s = np.concatenate([[0.0], np.cumsum(seg)[:-1]])
     return P, T, np.array(kap), s, float(seg.sum())
 
+
+# travel direction INTO corner i (= along leg i); out of it is AXES[i + 1]
+AXES = [np.array(v, float) for v in ((0, 1), (-1, 0), (0, -1), (1, 0))]
 
 STATIC_SEGS = A.WALLS + A.RAIL + A.PIT_FENCE        # never touch (WALLS has the corner board)
 STATIC_PTS = A.sample_segments(STATIC_SEGS, 0.01)
@@ -213,15 +223,18 @@ class PathLap:
         self.pit = None               # waypoints left (pit stop or far-end turn), while doing one
         self.wp_mode = 'pit'
         self.pit_done = False
+        self.turned = 3               # corner (leg) of the last pivot turn: don't plan it again (the
+                                      # start leg comes out past corner 3)
+        self.after_turn = False       # just pivoted: the projection may not go back onto the arc
         if pose is not None and not self.start_leg:
             self.k = self._project(pose[0], pose[1], None)
 
-    def _project(self, x, y, k_prev):
+    def _project(self, x, y, k_prev, back=True):
         if k_prev is None:
             cand = np.arange(len(self.P))
         else:
             span = int(0.4 / 0.01)
-            cand = (k_prev + np.arange(-span // 4, span)) % len(self.P)
+            cand = (k_prev + np.arange(-span // 4 if back else 0, span)) % len(self.P)
         d = np.hypot(self.P[cand, 0] - x, self.P[cand, 1] - y)
         return int(cand[int(np.argmin(d))])
 
@@ -364,7 +377,9 @@ class PathLap:
                 return self._start_step(pose, dt, tx)
 
         k_prev = self.k
-        self.k = self._project(x, y, k_prev)
+        self.k = self._project(x, y, k_prev, back=not self.after_turn)
+        if self.after_turn and (np.array([x, y]) - self.P[self.k]) @ self.T[self.k] > 0:
+            self.after_turn = False                         # on the next straight now
         if k_prev is not None:
             ds = (self.s[self.k] - self.s[k_prev]) % self.L
             if ds > self.L / 2:
@@ -373,8 +388,8 @@ class PathLap:
             self.laps_done = max(self.laps_done, int(self.progress // self.L))
         # the pit in lap pit_after, and again at the end of the last lap to finish parked in the bay
         last = self.pit_done and self.laps_done == p.laps - 1
-        if (0 < p.pit_after <= p.laps and (last or (not self.pit_done and self.laps_done == p.pit_after - 1))
-                and self._leg(self.s[self.k]) == 2 and y < A.RAIL_Y0 + p.half_len - 0.01):
+        pit_lap = 0 < p.pit_after <= p.laps and (last or (not self.pit_done and self.laps_done == p.pit_after - 1))
+        if pit_lap and self._leg(self.s[self.k]) == 2 and y < A.RAIL_Y0 + p.half_len - 0.01:
             # left lane, heading down, the front already below the rail end: cars sit above it,
             # so nothing is ahead. Straight down until the whole body is below them too, across
             # to the left opening, then in nose first (notebook sequence).
@@ -392,10 +407,11 @@ class PathLap:
             self.pit_v = self.v * self.T[self.k]           # board-frame velocity, ramped
             self.pit_t = 0.0
             return self._pit_step(pose, dt)
-        if p.end_turn_zone > 0 and self._leg(self.s[self.k]) == 0:
-            wps = self._end_turn(x, y)
+        leg = self._leg(self.s[self.k])
+        if p.pivot_turns and leg != self.turned and not (pit_lap and leg == 2):  # turn 2 of a pit lap is the pit
+            wps = self._corner_turn(leg, x, y)
             if wps:
-                self.pit, self.wp_mode, self.wp_k = wps, 'turn', self.k
+                self.pit, self.wp_mode, self.wp_k, self.turned = wps, 'turn', self.k, leg
                 self.pit_v = self.v * self.T[self.k]
                 self.pit_t = 0.0
                 return self._pit_step(pose, dt)
@@ -514,38 +530,87 @@ class PathLap:
         return float(vx), float(vy), float(wz), 'START', {'laps': 0, 'leg': 'start', 'offset': 0.0,
                                                           'progress': 0.0, 'obstacles': 0}
 
-    def _end_turn(self, x, y):
-        """Waypoints past a car at the far end of the right lane, or None (no such car, not close
-        yet, or no gap: then the planner squeezes past as before)."""
+    def _corner_turn(self, i, x, y):
+        """Waypoints for a 90-degree pivot turn at corner i (the end of leg i), or None (not close
+        yet, or no clear pivot point: then the rounded line as before).
+        Pivot point: near the lane-centre corner, its turning circle clear of walls, rail and cars,
+        reachable in a straight line with the heading held (or strafe first, then straight), and
+        preferably with the next straight clear of cars."""
         p = self.p
+        a, b = AXES[i], AXES[(i + 1) % 4]
+        pos = np.array([x, y])
+        c0 = np.array(CORNERS[i][0], float)
+        if (c0 - pos) @ a > p.turn_trigger:
+            return None
+        r = math.hypot(p.half_len, p.half_wid) + 0.015        # corner sweep when pivoting
+        # u along a (= the out-lane position), w along b (later along the next straight is fine).
+        # Corner 3 (bottom right): pivot before the LiDAR passes the separator's end. Facing the
+        # right wall past it, it sees only that wall, so y drifts (sim, Nov 20: 10-30 cm). After
+        # the pivot it strafes into the lane facing up.
+        u_lo, u_hi = (-0.30, -0.22) if i == 3 else (-0.15, 0.15)
+        uu, ww = np.meshgrid(np.arange(u_lo, u_hi + 1e-9, 0.015), np.arange(-0.15, 0.451, 0.015))
+        uu, ww = uu.ravel(), ww.ravel()
+        C = c0 + uu[:, None] * a + ww[:, None] * b             # u: along a (= out-lane position)
+        ok = np.min(np.hypot(C[:, None, 0] - STATIC_PTS[None, :, 0],
+                             C[:, None, 1] - STATIC_PTS[None, :, 1]), axis=1) > r
+        if not ok.any():
+            return None
+        C, cost = C[ok], (np.abs(uu) + np.abs(ww))[ok]
         o = self.obstacles()
-        o = o[(o[:, 0] > A.RAIL_X + A.RAIL_HALF) & (o[:, 1] > y - p.half_len) & (o[:, 1] < A.Y_TOP)]
-        if not len(o) or o[:, 1].max() < A.RAIL_Y1 - p.end_turn_zone:
-            return None
-        bottom = float(o[:, 1].min())
-        top = max(float(o[:, 1].max()), bottom + 0.14)    # from below only its near end is seen
-        if bottom - (y + p.half_len) > 0.5:                # not close yet: keep driving the line
-            return None
-        xs = np.arange(A.RAIL_X + A.RAIL_HALF + p.half_wid + p.wall_clear,
-                       A.X1 - p.half_wid - p.wall_clear + 1e-9, 0.005)
-        gap = np.min(np.abs(o[None, :, 0] - xs[:, None]), axis=1) - p.half_wid
-        for need in (p.car_clear, 0.01):
-            ok = gap >= need
-            if ok.any():
-                break
+        o = o[np.hypot(o[:, 0] - c0[0], o[:, 1] - c0[1]) < 1.2] if len(o) else o
+        th_a, th_b = math.atan2(a[1], a[0]), math.atan2(b[1], b[0])
+        if len(o):
+            dmin = np.min(np.hypot(C[:, None, 0] - o[None, :, 0], C[:, None, 1] - o[None, :, 1]), axis=1)
+            # next straight: body along b for 0.4 m from the pivot
+            ex = np.zeros(len(C))
+            for t in (0.15, 0.3, 0.45):
+                q = C + t * b
+                ex += _rect_hits(o, q[:, 0], q[:, 1], np.full(len(C), th_b),
+                                 p.half_len, p.half_wid + p.car_clear)
+            cost = cost + 0.5 * ex
         else:
-            return None
-        xg = float(xs[ok][np.argmin(np.abs(xs[ok] - x))])
-        r = math.hypot(p.half_len, p.half_wid) + 0.02     # corner sweep when pivoting, + margin
-        dx = xg - (A.RAIL_X + A.RAIL_HALF)                # the sweep must miss the rail end too
-        y_turn = max(top + r, A.RAIL_Y1 + math.sqrt(max(0.0, r * r - dx * dx)))
-        y_turn = min(y_turn, A.Y_TOP - r + 0.01)
-        if y_turn <= y:
-            return None
-        U = math.pi / 2
-        y_side = max(y, min(y + 0.3, bottom - p.half_len - p.car_clear))   # sideways move done here
-        xp = min(xg, A.X1 - r)                            # past the car: off the wall to pivot
-        return [(xg, y_side, U, 0), (xg, y_turn, U, 0), (xp, y_turn, U, 0), (xp, y_turn, math.pi, 0)]
+            dmin = np.full(len(C), np.inf)
+        cost = cost + np.where((C - pos) @ a < 0.0, 10.0, 0.0)   # don't go back
+        for clear in (p.car_clear, 0.01):
+            for j in np.argsort(np.where(dmin > r + clear, cost, np.inf))[:40]:
+                if not dmin[j] > r + clear:
+                    break
+                c = C[j]
+                side = pos + ((c - pos) @ b) * b                     # strafe first, then straight
+                up = pos + ((c - pos) @ a) * a                       # or straight past a car, then strafe
+                for path in ([pos, c], [pos, side, c], [pos, up, c]):
+                    if all(self._sweep_clear(path[k], path[k + 1], th_a, o, clear)
+                           for k in range(len(path) - 1)):
+                        wps = [(float(q[0]), float(q[1]), th_a, 0) for q in path[1:]]
+                        wps.append((float(c[0]), float(c[1]), th_b, 0))
+                        if i == 3:
+                            wps.append(self._exit_strafe(c, c0, a, b, th_b, o))
+                        return wps
+        return None
+
+    def _exit_strafe(self, c, c0, a, b, th_b, o):
+        """After an early pivot: sideways (along a, facing b) to the lane position nearest the
+        lane centre whose next 0.45 m is clear of cars."""
+        p = self.p
+        for ue in sorted(np.arange(-0.15, 0.151, 0.015), key=abs):
+            q = c + ((c0 + ue * a - c) @ a) * a
+            if (self._sweep_clear(c, q, th_b, o, 0.01)
+                    and self._sweep_clear(q, q + 0.45 * b, th_b, o, p.car_clear)):
+                return (float(q[0]), float(q[1]), th_b, 0)
+        q = c + ((c0 - c) @ a) * a
+        return (float(q[0]), float(q[1]), th_b, 0)
+
+    def _sweep_clear(self, p0, p1, th, o, clear):
+        """Body at heading th moved in a straight line p0 -> p1 misses walls, rail and the cars o."""
+        p = self.p
+        n = max(2, int(np.hypot(*(p1 - p0)) / 0.02) + 1)
+        q = p0 + np.linspace(0, 1, n)[:, None] * (p1 - p0)
+        th = np.full(n, th)
+        if _rect_hits(STATIC_PTS, q[:, 0], q[:, 1], th, p.half_len + p.wall_clear,
+                      p.half_wid + p.wall_clear).any():
+            return False
+        return not (len(o) and _rect_hits(o, q[:, 0], q[:, 1], th, p.half_len + clear,
+                                           p.half_wid + clear).any())
 
     def _pit_step(self, pose, dt):
         """Pit stop: straight moves between waypoints (x, y, heading, park), holding the heading;
@@ -557,7 +622,11 @@ class PathLap:
         d = np.array([tx - x, ty - y])
         dist = float(np.hypot(*d))
         state = 'PIT' if self.wp_mode == 'pit' else 'TURN'
-        if dist < 0.012 and np.hypot(*self.pit_v) < 0.03 and abs(wrap(hd - th)) < 0.05:
+        nxt = self.pit[1] if len(self.pit) > 1 else None
+        # stop at a waypoint only before a pivot, in the bay, or at the end; drive through the rest
+        stop = park or nxt is None or abs(wrap(nxt[2] - hd)) > 0.01 or abs(wrap(hd - th)) > 0.1
+        passed = not stop and dist < 0.02
+        if passed or (dist < 0.012 and np.hypot(*self.pit_v) < 0.03 and abs(wrap(hd - th)) < 0.05):
             if park and self.pit_t < p.pit_wait:
                 self.pit_t += dt                            # stopped in the bay
                 state = 'PIT_STOP'
@@ -566,10 +635,14 @@ class PathLap:
                 if not self.pit and self.wp_mode == 'turn':    # past the car, turned: the line again
                     self.pit = None
                     k0, self.k = self.wp_k, self._project(x, y, None)
+                    for _ in range(60):                     # past the rest of the rounded corner
+                        if abs(self.K[self.k]) < 1e-6:
+                            break
+                        self.k = (self.k + 1) % len(self.P)
                     self.progress += (self.s[self.k] - self.s[k0]) % self.L
                     self.plan_d[:] = float((np.array([x, y]) - self.P[self.k]) @ self.N[self.k])
                     self.plan_s0 = self.s[self.k]
-                    self.v = 0.0
+                    self.v, self.after_turn = 0.0, True
                     return 0.0, 0.0, 0.0, 'TURN', {'laps': self.laps_done, 'leg': 1, 'offset': 0.0,
                                                    'progress': round(self.progress, 2),
                                                    'obstacles': int((self.grid >= p.hits).sum())}
@@ -582,9 +655,17 @@ class PathLap:
                     # lap 2 ends at the pit (it replaces turn 2): lap 3 is a full lap from here
                     self.progress = p.pit_after * self.L
                     self.laps_done = p.pit_after
-                    self.start_leg, self.start_t, self.v = True, p.start_wait, 0.0
+                    self.start_leg, self.start_t, self.v, self.turned = True, p.start_wait, 0.0, 3
                     return self._start_step(pose, dt)
-        want = (d / dist * min(p.pit_speed, max(0.02, 1.5 * dist)) if dist > 0.004 and state != 'PIT_STOP'
+        # straight ahead at cruise speed; strafes and the pit at pit_speed
+        fwd = abs(d @ np.array([math.cos(th), math.sin(th)])) > 0.9 * dist
+        v_max = p.speed if (self.wp_mode == 'turn' and fwd) else p.pit_speed
+        if stop:
+            v_end = 0.0
+        else:
+            turn = abs(wrap(math.atan2(nxt[1] - ty, nxt[0] - tx) - math.atan2(d[1], d[0])))
+            v_end = v_max if turn < 0.3 else p.turn_pass_speed
+        want = (d / dist * min(v_max, max(v_end, 0.02, 2.0 * dist)) if dist > 0.004 and state != 'PIT_STOP'
                 else np.zeros(2))
         dv = want - self.pit_v
         n = float(np.hypot(*dv))
@@ -593,7 +674,7 @@ class PathLap:
         c, s = math.cos(th), math.sin(th)
         vx = c * self.pit_v[0] + s * self.pit_v[1]
         vy = -s * self.pit_v[0] + c * self.pit_v[1]
-        wz = max(-p.max_wz, min(p.max_wz, p.k_head * wrap(hd - th)))
+        wz = max(-p.max_wz_wp, min(p.max_wz_wp, p.k_head_wp * wrap(hd - th)))
         self.v = 0.0
         return float(vx), float(vy), float(wz), state, {'laps': self.laps_done, 'leg': self.wp_mode,
                                                         'offset': 0.0, 'progress': round(self.progress, 2),

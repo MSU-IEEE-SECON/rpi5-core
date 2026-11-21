@@ -18,14 +18,16 @@ lap_driver:
     adapt_speed: true        # learn real speed vs command and scale commands to match
     # --- racing line (planner: path) ---
     path_laps: 3
-    path_speed: 0.20         # straights
+    path_speed: 0.28         # straights (0.20 before the Nov 20 speed-up)
     path_corner_speed: 0.12  # rounded corners
     path_squeeze_speed: 0.09 # when it has to brush past a car
-    path_accel: 0.35         # m/s^2, smooth starts/stops
+    path_accel: 0.5          # m/s^2, smooth starts/stops
     path_car_clear: 0.03     # gap it tries to keep from cars
+    path_pivot_turns: true   # Nov 20: stop and pivot 90 deg at every corner (false = rounded corners)
     # --- camera ---
     use_camera: false        # TEST Nov 17: camera cars off, to check if it made the fake obstacles
     # --- pit stop (Nov 20, sim only so far) ---
     path_pit_after: 2        # pit stop in lap 2, in place of turn 2 (in left, out right); lap 3 ends parked in the same bay; 0 = none
     path_pit_bay_x: 0.6096   # bay centre x: pit 1 = 0.2032, pit 2 = 0.6096, pit 3 = 1.016 (8/24/40 in)
     path_pit_wait: 2.0       # s stopped in the bay
+    path_pit_speed: 0.22     # m/s for pit moves and strafes (0.12 before the Nov 20 speed-up)
