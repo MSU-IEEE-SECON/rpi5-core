@@ -26,7 +26,9 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from rover_bringup import arena as A
+from rover_bringup import demo_trials as D
 from rover_bringup import lidar_calib
+from rover_bringup.demo_page import DEMO_PAGE
 
 ROOT = os.environ.get('ROVER_ROOT', os.path.expanduser('~/repos/rpi5-core'))
 DATA = os.path.expanduser(os.environ.get('ROVER_DATA', '~/rover_data'))
@@ -194,6 +196,14 @@ class Model:
         self.scan_msgs = 0
         self.rosout = collections.deque(maxlen=400)   # every node's log lines, live from /rosout
         self.last_error = None
+        # Demo page (rubric trials)
+        self.trials = D.TrialLog()
+        self.flag = self.tags = None
+        self.flag_t = self.tags_t = 0.0
+        self.scan_full = []
+        self.loc = A.Localizer()
+        self.det = None                # P1 counting: {'n', 'seen', 'rmin', 'rmax', 'last', 'track'}
+        self.run = {}                  # newest AUTO run: t0, states seen, seconds to DONE
         self.reload_calib()
 
     def reload_calib(self):
@@ -232,10 +242,36 @@ class Model:
                            self.mask_bin, self.mask)
         with self.lock:
             self.scan = pts[::2] if len(pts) > 400 else pts
+            self.scan_full = pts
             self.scan_times.append(time.monotonic())
+            det = self.det
+        if det is not None:
+            self._count_car(pts, det)
+
+    def _count_car(self, pts, det):
+        """P1: one scan of a detection trial. On the board the LiDAR pose is tracked by matching
+        the walls (pushed by hand, so no odometry), and wall points are not counted as the car."""
+        pts = [p for p in pts if abs(math.atan2(p[1], p[0])) <= math.radians(D.DETECT_DEG)]
+        pose = None
+        if det['track'] and self.loc.pose is not None:
+            pose = self.loc.update(pts)
+        r = D.car_in_view(pts, pose, self.loc)
+        with self.lock:
+            det['n'] += 1
+            if r is not None:
+                det['seen'] += 1
+                det['rmin'] = min(det['rmin'], r)
+                det['rmax'] = max(det['rmax'], r)
+            det['last'] = r
 
     def set(self, key, value):
         with self.lock:
+            if key == 'enable' and value and not self.enable:
+                self.run = {'t0': time.monotonic(), 'states': [], 'secs': None}
+            if key == 'lap_state' and self.run and value not in self.run['states']:
+                self.run['states'].append(value)
+                if value == 'DONE':
+                    self.run['secs'] = round(time.monotonic() - self.run['t0'], 1)
             setattr(self, key, value)
             if hasattr(self, key + '_t'):
                 setattr(self, key + '_t', time.monotonic())
@@ -334,6 +370,66 @@ class Model:
                 'time': time.time(),
             }
 
+    # ---- Demo page ------------------------------------------------------------
+    def demo_json(self):
+        now = time.monotonic()
+        with self.lock:
+            det = None
+            if self.det is not None:
+                det = {k: (None if v == float('inf') else v) for k, v in self.det.items() if k != 'track'}
+            return {'reqs': self.trials.summary(),
+                    'flag': self.flag if now - self.flag_t < 1.0 else None,
+                    'tags': self.tags if now - self.tags_t < 3.0 else None,
+                    'lap': self.lap_info if now - self.lap_info_t < 2.0 else None,
+                    'lap_state': self.lap_state if now - self.lap_state_t < 2.0 else None,
+                    'run': {k: v for k, v in self.run.items() if k != 't0'},
+                    'det': det, 'tracking': self.loc.pose is not None,
+                    'start_on_flag': os.path.exists(os.path.join(DATA, 'start_on_flag'))}
+
+    def demo_op(self, b):
+        op = b.get('op')
+        if op == 'add':
+            self.trials.add(str(b['req']), bool(b['ok']), **dict(b.get('data') or {}))
+            return True, 'recorded'
+        if op == 'undo':
+            self.trials.undo(str(b['req']))
+            return True, 'removed the last trial'
+        if op == 'localize':                  # A3 (and the start pose for P1 on the board)
+            meas = (float(b['x_in']) * D.IN, float(b['y_in']) * D.IN, math.radians(float(b['th_deg'])))
+            with self.lock:
+                pts = list(self.scan_full)
+            est, q, err = D.localize(pts, meas, loc=self.loc)
+            if est is None or q < 0.5:
+                return False, f'no good wall match (quality {q:.2f}): LiDAR running? measured spot close?'
+            f = 0.102
+            self.loc.pose = (est[0] + f * math.cos(est[2]), est[1] + f * math.sin(est[2]), est[2])
+            return True, {'x_in': round(est[0] / D.IN, 2), 'y_in': round(est[1] / D.IN, 2),
+                          'th_deg': round(math.degrees(est[2]), 1), 'q': round(q, 2),
+                          'err_in': round(err / D.IN, 2), 'ok': err <= D.LOC_TOL}
+        if op == 'detect_start':
+            with self.lock:
+                self.det = {'n': 0, 'seen': 0, 'rmin': float('inf'), 'rmax': 0.0, 'last': None,
+                            'track': bool(b.get('board'))}
+            return True, 'counting scans'
+        if op == 'detect_stop':
+            with self.lock:
+                det, self.det = self.det, None
+            if not det or not det['n']:
+                return False, 'no scans counted'
+            rate = det['seen'] / det['n']
+            return True, {'scans': det['n'], 'seen': det['seen'], 'rate': round(rate, 3),
+                          'rmin_in': None if not det['seen'] else round(det['rmin'] / D.IN, 1),
+                          'rmax_in': round(det['rmax'] / D.IN, 1), 'ok': rate >= 0.8}
+        if op == 'flag_mode':
+            path = os.path.join(DATA, 'start_on_flag')
+            if b.get('on'):
+                os.makedirs(DATA, exist_ok=True)
+                open(path, 'w').close()
+            elif os.path.exists(path):
+                os.remove(path)
+            return True, 'start on flag ' + ('on: press AUTO, then raise the flag' if b.get('on') else 'off')
+        return False, f'unknown op {op}'
+
     def scan_json(self):
         with self.lock:
             # the last scan stays on screen after the LiDAR stops (marked with its age)
@@ -410,6 +506,17 @@ def make_handler(model):
             p = self.path.split('?')[0]
             if p == '/':
                 self._send(PAGE, 'text/html; charset=utf-8')
+            elif p == '/demo':
+                self._send(DEMO_PAGE, 'text/html; charset=utf-8')
+            elif p == '/api/demo':
+                self._send(model.demo_json())
+            elif p == '/files/demo_results.js':
+                self._send(D.export_js(model.trials.summary()).encode(), 'text/javascript; charset=utf-8',
+                           extra={'Content-Disposition': 'attachment; filename="demo_results.js"'})
+            elif p == '/files/trials.json':
+                name = 'trials_' + time.strftime('%m%d_%H%M') + '.json'
+                self._send(json.dumps(model.trials.d, indent=1).encode(), 'application/json',
+                           extra={'Content-Disposition': 'attachment; filename="' + name + '"'})
             elif p == '/api/status':
                 self._send(model.status())
             elif p == '/api/scan':
@@ -484,13 +591,19 @@ def make_handler(model):
                 data = self.rfile.read(n)
                 ok, msg = model.deploy(data)
                 return self._send({'ok': ok, 'msg': msg}, code=200 if ok else 409)
-            if self.path not in ('/api/action', '/api/calib'):
+            if self.path not in ('/api/action', '/api/calib', '/api/demo'):
                 return self._send({'error': 'not found'}, code=404)
             try:
                 n = int(self.headers.get('Content-Length', '0'))
                 body = json.loads(self.rfile.read(n) or b'{}')
             except Exception:  # noqa: BLE001
                 return self._send({'ok': False, 'msg': 'bad request'}, code=400)
+            if self.path == '/api/demo':
+                try:
+                    ok, msg = model.demo_op(body)
+                except (KeyError, ValueError, TypeError, OSError) as e:
+                    ok, msg = False, f'bad request: {e!r}'
+                return self._send({'ok': ok, 'msg': msg}, code=200 if ok else 409)
             if self.path == '/api/calib':
                 if not isinstance(body.get('laser_mirror'), bool):
                     return self._send({'ok': False, 'msg': 'laser_mirror must be true/false'}, code=400)
@@ -561,6 +674,16 @@ def main(args=None):
         except ValueError:
             pass
     node.create_subscription(String, 'camera/info', on_cam_info, 10)
+
+    def on_json(key):
+        def cb(m):
+            try:
+                model.set(key, json.loads(m.data))
+            except ValueError:
+                pass
+        return cb
+    node.create_subscription(String, 'camera/flag', on_json('flag'), 10)
+    node.create_subscription(String, 'camera/tags', on_json('tags'), 10)
 
     from rcl_interfaces.msg import Log
     levels = {10: 'DEBUG', 20: 'INFO', 30: 'WARN', 40: 'ERROR', 50: 'FATAL'}
@@ -638,7 +761,7 @@ canvas{width:100%;display:block}
 .wide{grid-column:2/4}@media (max-width:1000px){.wide{grid-column:auto}}
 a{color:var(--acc)}
 </style></head><body>
-<header><h1>Rover</h1>
+<header><h1>Rover</h1><a class="pill" href="/demo">Demo trials &rarr;</a>
 <span class="pill" id="p-conn">connecting…</span>
 <span class="pill" id="p-run"></span><span class="pill" id="p-lidar"></span>
 <span class="pill" id="p-esp"></span><span class="pill" id="p-mode"></span>

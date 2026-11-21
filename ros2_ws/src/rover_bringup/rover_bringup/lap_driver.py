@@ -11,6 +11,9 @@ with a pit stop in the assigned bay after `path_pit_after` laps (path planner), 
 after `laps` laps. B / a stick = manual.
 
 It stops (LOST) if the walls stop matching the map for ~1 s.
+
+Start on the green flag (rubric P2): while ~/rover_data/start_on_flag exists (dashboard Demo page),
+after AUTO it holds still (FLAG) until camera/flag goes from lowered to raised, then drives.
 """
 import json
 import math
@@ -30,6 +33,7 @@ from rover_bringup import lidar_calib
 from rover_bringup.bug2 import Bug2Lap, LapParams
 from rover_bringup.path_lap import PathLap, PathParams, SpeedGain
 
+FLAG_FILE = os.path.expanduser('~/rover_data/start_on_flag')
 ENABLE_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                         durability=DurabilityPolicy.TRANSIENT_LOCAL)
 
@@ -109,6 +113,10 @@ class LapDriver(Node):
         self.cam_pts, self.cam_t, self.cam_used = None, 0.0, 0
         self.create_subscription(Float32MultiArray, 'camera/obstacles', self.on_camera,
                                  qos_profile_sensor_data)
+        self.flag, self.flag_t = None, 0.0           # newest camera/flag 'raised', when it came
+        self.flag_wait = self.flag_low = False
+        self.flag_go = self.flag_lat = None
+        self.create_subscription(String, 'camera/flag', self.on_flag, 10)
         self.get_logger().info('lap_driver ready. Rover in the RIGHT lane facing up it, press Y.')
 
     # ---- inputs -------------------------------------------------------------
@@ -159,9 +167,33 @@ class LapDriver(Node):
         self.planner.add_camera(world, cam_xy, centre)
         self.cam_used += len(pts)
 
+    def on_flag(self, msg):
+        try:
+            self.flag, self.flag_t = bool(json.loads(msg.data)['raised']), time.monotonic()
+        except (ValueError, KeyError):
+            pass
+
+    def _wait_flag(self, now):
+        """True while still waiting for the flag: lowered seen, then raised."""
+        if not self.flag_wait:
+            return False
+        fresh = now - self.flag_t < 0.5
+        if fresh and not self.flag:
+            self.flag_low = True
+        if fresh and self.flag and self.flag_low:
+            self.flag_wait, self.flag_go = False, self.flag_t
+            self.get_logger().info('FLAG raised: go')
+            return False
+        self.stop()
+        self._log('FLAG', 'waiting for the flag: ' + ('no camera/flag data' if not fresh else
+                  'raised; lower it first' if not self.flag_low else 'lowered, watching'))
+        return True
+
     def on_enable(self, msg):
         if msg.data and not self.enabled:
             self._dumped = False
+            self.flag_wait, self.flag_low = os.path.exists(FLAG_FILE), False
+            self.flag_go = self.flag_lat = None
             self.enabled, self.ready = True, False      # re-localize on the next scan
             self.get_logger().info('ENABLED: finding the rover on the arena...')
         elif not msg.data and self.enabled:
@@ -219,6 +251,8 @@ class LapDriver(Node):
             else:
                 self._log('LOCATING', f'match {q:.2f}, searching...')
                 return
+        if self._wait_flag(now):
+            return
         ex, ey, eth = self.loc.pose
         c, s = math.cos(eth), math.sin(eth)
         world = pts @ np.array([[c, s], [-s, c]]) + [ex, ey]
@@ -238,11 +272,15 @@ class LapDriver(Node):
         t = Twist()
         t.linear.x, t.linear.y, t.angular.z = float(sx), float(sy), float(sz)
         self.cmd_pub.publish(t)
+        if self.flag_go is not None and self.flag_lat is None and math.hypot(vx, vy) > 0.01:
+            self.flag_lat = now - self.flag_go           # flag seen -> first drive command
+            self.get_logger().info(f'FLAG to moving: {self.flag_lat:.2f} s')
         self.info_pub.publish(String(data=json.dumps({
             'obs': self._obs_cells(), 'offset': info.get('offset'), 'scale': [round(self.gain.t, 2), round(self.gain.r, 2)],
             'state': state, 'x': round(centre[0], 3), 'y': round(centre[1], 3), 'th': round(eth, 3),
             'lidar': [round(ex, 3), round(ey, 3)], 'leg': info.get('leg'), 'laps': info.get('laps'),
-            'q': round(self.loc.quality, 2), 'cam': self.cam_used, 'v': [round(vx, 2), round(vy, 2), round(wz, 2)]})))
+            'q': round(self.loc.quality, 2), 'cam': self.cam_used, 'v': [round(vx, 2), round(vy, 2), round(wz, 2)],
+            'flag_s': None if self.flag_lat is None else round(self.flag_lat, 2)})))
         self._log(state, f"x={centre[0]:.2f} y={centre[1]:.2f} hdg={math.degrees(eth):+4.0f} "
                          f"leg={info.get('leg')} laps={info.get('laps')} q={self.loc.quality:.2f} "
                          f"off={info.get('offset')} gain={self.gain.t:.2f}/{self.gain.r:.2f} "

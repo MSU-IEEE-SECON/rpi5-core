@@ -153,3 +153,25 @@ def overlay(Y, U, V, res):
     rgb[res['white']] = rgb[res['white']] * 0.4 + np.array([0, 255, 255]) * 0.6
     rgb[res['obst']] = rgb[res['obst']] * 0.3 + np.array([255, 0, 0]) * 0.7
     return rgb.astype(np.uint8)
+
+
+# ---- start flag (rubric P2) and AprilTags (P3) --------------------------------------
+def green_fraction(U, V, roi=(0.0, 0.0, 1.0, 0.4), d=14):
+    """Fraction of green pixels in roi = (x0, y0, x1, y1), fractions of the picture. Green is
+    low U and low V (both below grey, 128, by more than d)."""
+    h, w = U.shape
+    x0, y0, x1, y1 = (int(round(v * s)) for v, s in zip(roi, (w, h, w, h)))
+    u, v = U[y0:y1, x0:x1].astype(np.int16), V[y0:y1, x0:x1].astype(np.int16)
+    return float(((u < 128 - d) & (v < 128 - d)).mean()) if u.size else 0.0
+
+
+def read_tags(detector, gray, f=700.0, size=0.068):
+    """AprilTags in a grey picture -> [{'id', 'dist_in' (from the tag's size in pixels),
+    'margin'}], best (largest) first."""
+    out = []
+    for t in detector.detect(gray):
+        c = t.corners
+        side = float(np.mean([np.linalg.norm(c[i] - c[(i + 1) % 4]) for i in range(4)]))
+        out.append({'id': int(t.tag_id), 'dist_in': round(f * size / max(side, 1.0) / 0.0254, 1),
+                    'margin': round(float(t.decision_margin), 1)})
+    return sorted(out, key=lambda r: r['dist_in'])

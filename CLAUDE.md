@@ -102,6 +102,7 @@ A battery swap reboots the Pi. Laps do not autostart after a reboot (the dashboa
 | Camera: streaming, floor mapping, paint/car detection | `camera_node.py`, `camera_vision.py`, `v4l2cam.py` |
 | Controller AUTO toggle | `rover_bringup/joy_enable.py` |
 | Dashboard (web UI, deploy, actions) | `rover_bringup/rover_dashboard.py` |
+| Demo rubric trials page (`/demo`), measurements, website export | `demo_trials.py`, `demo_page.py` |
 | LiDAR mount calibration, self mask | `lidar_calib.py`, `calibrate_lidar.py`, `record_self_mask.py` |
 | Old hallway demo and Bug2 planner (archived) | `hallway_*.py`, `bug2.py`, `drive_bridge.py` |
 | Tests and simulator | `test/` (`python -m pytest ros2_ws/src/rover_bringup/test`; 56 pass) |
@@ -144,3 +145,11 @@ laps in 78.9 s with no SQUEEZE; with 3 cars (LiDAR only, `use_camera: false`) 3 
 (`path_pit_after`, `path_pit_bay_x` in `lap.yaml`): in nose first through the LEFT opening, 2 s in the bay,
 pivot, out through the right opening for lap 3. The 45 deg corner board is out of the map (Bowen: the
 left opening is clear). Sim only so far; the pit layout is from Bowen's notebook and is not measured.
+
+**Nov 21:** the demonstration rubric (`Desktop\CAPSTONE\SeconStockCar_DemonstrationRubric.pdf`, fixed;
+12 requirements, 4 subsystems) has a dashboard **Demo trials** page (`/demo`, guide in
+`docs/RUNNING_THE_ROVER.md`) and a Demonstration section on the capstone website
+(`Desktop\CapstoneWebsite\index.html`, results from `assets/demo_results.js`, exported by the page).
+New for it: start on the green flag (camera `camera/flag`, lap driver waits while
+`~/rover_data/start_on_flag` exists) and AprilTag reads (`camera/tags`, ~1 Hz). Neither is tested on
+the rover yet. Pivot corners + speed-up (b34ba00, 5c9010f) also not yet run on the board.

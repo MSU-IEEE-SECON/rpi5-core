@@ -55,6 +55,33 @@ which version is on the Pi. The first time, the dashboard itself has to be updat
   re-take that picture. The numbers can be overridden in `~/rover_data/camera_calib.json`.
 - `camera:=false` on the lap launch turns it off.
 
+## Demo trials (the demonstration rubric)
+
+Open **Demo trials** at the top of the dashboard (`http://192.168.137.50:8080/demo`). There is one
+card per rubric requirement. Each card shows the trials done, the pass rate and whether the
+requirement is met (once all the planned trials are in). **Undo last** removes a mistaken trial.
+Trials are saved on the Pi in `~/rover_data/trials.json`.
+
+Start **Arena laps** first for every rover test: it runs the LiDAR, the camera and the lap driver.
+
+| Req | How to record it |
+|---|---|
+| A1, A2 | Run laps with AUTO as usual. The card shows the newest run's states and time (and ticks "pit stop correct" if it stopped in the pit). Enter the number of collisions you saw, check the pit box, **Record run**. One run = one A1 and one A2 trial. |
+| A3 | Put the rover on a spot, tape-measure its **centre** (inches from the left wall and the bottom wall) and heading (90 = facing up the course). Enter them, **Measure with the LiDAR**, **Record**. Pass if the LiDAR is within 2 in. The board looks the same turned around, so the search starts near your numbers. |
+| P1 | On the board, do A3 at the starting spot first (so walls can be ignored). Press **Start counting** when the car is at the 24 in mark on the ruler, push the rover toward it, press **Stop** at the car, **Record**. Pass if the car was seen in at least 80% of the scans. Off the board, untick "on the board" (then every point within 24 in counts). |
+| P2 | Tick **start on the flag**, put the rover in the start box with the flag lowered in front of the camera, press AUTO (the rover shows FLAG and waits), raise the flag. Time raise to first motion with the stopwatch (or a video), **Record**. The card also shows the rover's own time from seeing the flag to moving. Untick it after, or every AUTO waits for the flag. |
+| P3 | Rover in the pit facing a tag, camera no more than 16 in from the wall. Pick the true tag, **Read + record** (pass if the camera's best tag matches). The card shows what it sees live, about once a second. 7 trials of each tag. |
+| D1-D3, R1-R3 | Manual tests: stopwatch and Pass/Fail buttons (D1 adds the 30 s tire change and passes at 2:45 or less). |
+
+**Export for website** downloads `demo_results.js`. Copy it to the capstone website folder as
+`assets/demo_results.js`; the website's Demonstration section then shows the results.
+
+Start-flag tuning (camera parameters, `ros2 param set /camera_node ...` or in the launch):
+`flag_roi` = part of the picture to watch (fractions x0, y0, x1, y1; default the top 40%),
+`flag_green` = green share of it that means raised (default 0.03). Check the live green % on
+the P2 card with the flag down and up before the trials. `tag_period` (default 1.0 s) sets how
+often tags are read (0 turns tag reading off).
+
 ## Terminal commands
 
 | Command | What it does |
