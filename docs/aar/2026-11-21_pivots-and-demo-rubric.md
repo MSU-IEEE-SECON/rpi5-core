@@ -160,3 +160,95 @@ First board run of the pivot corners and the speed-up, with cars (Bowen's layout
 ## 7. Not tested
 - e225abd on the rover. The Pi's search time (the laptop is about 3 times faster).
 - Whether 0.08 m/s is enough for the real motors at every stop.
+
+---
+
+# Part 3: board run 12 (e225abd), car B, and the fix (9a383c2)
+
+**Log:** `demo.log` pulled after run 12. **Car layout:** Bowen's board map
+(https://claude.ai/artifact/PiYPeoj4TX4cnuYWHVwSex). Car centres, in inches from the left wall
+and the bottom wall:
+- A: (8.25, 50.5), left lane, wall side;
+- B: (17.75, 74.5), left lane, rail side, far end;
+- C: (39.75, 74.0), right lane, wall side, far end.
+
+Each car is 3.5 x 5.1 in.
+
+## 1. Planned
+Check the e225abd fixes: the lap-3 hang and the pauses at stops.
+
+## 2. What happened
+- All 3 laps done, parked in bay 2 (DONE), in **120.6 s**. Laps were about 38 s, about 48 s with
+  the pit stop, and 34 s. The slowest planner step was 174 ms (run 11: 7.7 s).
+- Bowen: the rover's **left side clips car B** nearly every lap, and it sometimes **backs into
+  car B** during a strafe.
+- Coming down the left lane, the log has it at x 0.24 m (9.4 in). Its side was then about 1.45 in
+  from car B as mapped.
+- The corner-2 turn was planned at y 1.68 m. It strafed right right away, with its back edge about
+  0.85 in below car B's bottom end.
+- In the bay, the PIT_STOP state flickered for 4.3 s instead of a steady 2 s.
+
+## 3. Why
+- **The side clip:** the planner only wanted 1.2 in from cars, and charged the same whether it
+  passed at 1.2 in or 0.1 in.
+  - Stray map cells 2-3 in inside the left wall, beside car B, made the gap look too narrow, so
+    it squeezed toward B.
+  - 1.45 in planned left no room for real-world error.
+- **Backing into B:** a pivot approach accepted 0.4 in from a car. The strafe started while the
+  rover was right beside B, and the wheels drift during strafes.
+- **Bay flicker:** the pose wobbles about 1 cm in the bay. The stop dropped in and out of the
+  1.2 cm tolerance, and the 2 s timer only counted while inside it.
+
+## 4. Keep doing
+- Use the board map to agree on where the cars are and which one is hit.
+- Replay the exact layout in the sim (`board12.py`), with motor lag and a dead band, before deploying.
+
+## 5. Change (done in 9a383c2, sim-tested)
+- Points within 2.75 in of a wall count as wall (was 1.8 in). A car flush to a wall still shows,
+  because its inner face is 3.5 in out.
+- The rover aims for 2 in from cars, and the cost grows the closer it gets, so it centres in gaps.
+  It slows to squeeze speed only within 1 in.
+- Pivot approaches and strafes try 2 in, then 1 in, and 0.4 in only in a gap too narrow for more.
+  The next-straight check is graded the same way.
+- Waypoint moves steer back onto the line from the last waypoint.
+- Pivot points, the bay and the finish stop within 1.2 cm; other stops within 2 cm.
+- Once the bay stop starts, it stays stopped for the full 2 s.
+- **Tried and dropped:** waiting at every stop until the rover had stopped moving.
+  - A first version deadlocked: it overshot and then waited forever.
+  - Fixed, it still cost about 14 s a run and gave 31 wall-contact steps in 12 runs.
+- **Tried and dropped:** 1.2 cm at every stop. It crept along a top-wall strafe until the position
+  drifted (stuck in 1 far-corner run), and stalled 2 of 40 random-car runs.
+
+**Sim results, Bowen's layout, 20 runs (lag 0.3 s, dead band 0.06 m/s):**
+
+| | Run-12 code (e225abd) | 9a383c2 |
+|---|---|---|
+| Car B within 1 in | 20 runs | 1 run (1 step) |
+| Car B within 0.5 in | 7 runs | 0 |
+| Car B touched | 1 run | 0 |
+| Car A touched | 0 | 1 run (8 steps) |
+| Wall-contact steps | 32 | 0 |
+| Parked in bay | 19/20 | 20/20 |
+| Median time | 116 s | 111 s |
+
+The car A touch is in the run with slow simulated motors: the sideways move to pass A lags.
+
+**Other benches, 9a383c2:**
+
+| Bench | Result |
+|---|---|
+| Far-corner car, 36 runs | 0 car touches, 0 wall contacts |
+| Empty board, 16 runs | 16 OK, 85 s |
+| Random cars, 40 runs | 40 OK, 0 wall contacts, 39/40 fully in the bay |
+
+Unit tests: 69 passed, including a new test with Bowen's layout. It fails on the run-12 code where
+it backed into car B.
+
+## 6. Next steps
+1. Deploy 9a383c2 and run the same layout. Note any contact on the board map. (Bowen + Claude)
+2. If car A gets touched on the board: give the crossover from car B to car A more distance. (Claude)
+
+## 7. Not tested
+- 9a383c2 on the rover. The sim's dead band and lag are guesses at the real motors.
+- My bench counted every car-margin check twice until a fix in this session. The "runs with any"
+  counts were not affected.
