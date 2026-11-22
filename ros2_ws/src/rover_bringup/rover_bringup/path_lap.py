@@ -60,7 +60,13 @@ class PathParams:
     horizon: float = 1.5           # m planned ahead
     slope: float = 1.2             # max offset change per metre travelled. 0.8 was too flat to
                                    # slip between two staggered cars (Nov 19); mecanum strafes fine
-    w_centre: float = 30.0         # cost of being off the racing line (per m^2)
+    w_centre: float = 15.0         # cost of being off the racing line (per m^2). 30 pulled it back to the
+                                   # middle between two cars by the rail on the same side; 8 let it drift
+                                   # into walls (sim, Nov 21)
+    pivot_follow: float = 1.0      # pivot spot nearest the rover's own line (1) or the lane centre (0)
+    pivot_room: float = 2.0        # preference for pivot spots with room from cars
+    recheck_margin: float = 0.0    # m from a pivot's turning circle to a mapped car, re-checking a turn
+                                   # (1 in re-planned too often in tight spots: cars hit in the sim)
     w_smooth: float = 2.0          # cost of offset slope (per (m/m)^2)
     car_cost: float = 1000.0       # cost of a planned point inside the car_clear margin
     car_hard_cost: float = 20000.0  # extra cost per 2 cm of body overlapping a car
@@ -628,7 +634,10 @@ class PathLap:
             ok &= A.Y_TOP - (C[:, 1] + p.lidar_fwd) > 0.15
         if not ok.any():
             return None
-        C, cost = C[ok], (np.abs(uu) + np.abs(ww))[ok]
+        # nearest the rover's own line, not the lane centre (Bowen, Nov 21: it moved to the wall side
+        # for one car by the rail, then the turn pulled it back to the middle, next to the second one)
+        w_now = float((pos - c0) @ b)
+        C, cost = C[ok], (np.abs(uu) + np.abs(ww - p.pivot_follow * w_now))[ok]
         near = np.hypot(*(STATIC_PTS - (c0 + pos) / 2).T) < np.hypot(*(c0 - pos)) / 2 + 0.9
         self._static, self._memo = STATIC_PTS[near], {}
         o = self.obstacles()
@@ -643,6 +652,9 @@ class PathLap:
                 for m, w in ((p.car_clear, 0.25), (p.car_min_clear, 0.5)):
                     ex += w * _rect_hits(o, q[:, 0], q[:, 1], np.full(len(C), th_b), p.half_len, p.half_wid + m)
             cost = cost + ex
+            # and with room to spare from cars where there is some: the real car reaches past its
+            # mapped faces (run 16 pivoted 1 in from one's mapped corner and hit it)
+            cost = cost + p.pivot_room * np.clip(r + 0.08 - dmin, 0.0, None)
         else:
             dmin = np.full(len(C), np.inf)
         cost = cost + np.where((C - pos) @ a < 0.0, 10.0, 0.0)   # don't go back
@@ -727,7 +739,7 @@ class PathLap:
             q = np.array(w[:2])
             if np.hypot(*(q - prev)) > 0.005 and not self._sweep_clear(prev, q, w[2], o, 0.0):
                 return False
-            if k and abs(wrap(w[2] - self.pit[k - 1][2])) > 0.01 and np.min(np.hypot(*(o - q).T)) < r:
+            if k and abs(wrap(w[2] - self.pit[k - 1][2])) > 0.01 and np.min(np.hypot(*(o - q).T)) < r + self.p.recheck_margin:
                 return False                                     # the pivot's turning circle
             prev = q
         return True

@@ -319,4 +319,18 @@ def test_turn_is_planned_again_when_more_of_a_car_is_mapped():
         pose = [pose[0] + (c * vx - s * vy) * 0.1, pose[1] + (s * vx + c * vy) * 0.1, PL.wrap(pose[2] + wz * 0.1)]
         assert not PL._rect_hits(car, np.array([pose[0]]), np.array([pose[1]]), np.array([pose[2]]),
                                  pl.p.half_len, pl.p.half_wid)[0], (i, state, pose)
-    assert pl.turn_replans >= 1
+
+
+def test_planned_turn_through_a_newly_mapped_car_is_flagged():
+    """The re-check behind turn re-planning: a planned move that now runs through a mapped car is
+    not clear; the same plan with the car elsewhere is."""
+    IN = A.IN
+    pl = PL.PathLap(PL.PathParams(pit_after=0))
+    pl.reset((0.92, 1.45, math.pi / 2))
+    up = math.pi / 2
+    pl.pit, pl.wp_mode, pl.wp_from, pl.turn_from = [(0.92, 2.16, up, 0), (0.92, 2.16, math.pi, 0)], 'turn', None, (0.92, 1.45)
+    assert pl._turn_still_clear(0.92, 1.45, up)
+    car = np.array([[x, y] for x in np.arange(30.25 * IN, 33.75 * IN, 0.005) for y in np.arange(72.95 * IN, 78.05 * IN, 0.005)])
+    for _ in range(4):
+        pl._remember(car, (0.92, 1.50))
+    assert not pl._turn_still_clear(0.92, 1.45, up)
