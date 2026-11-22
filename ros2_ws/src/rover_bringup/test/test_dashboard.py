@@ -119,14 +119,17 @@ def test_install_bundle_refuses_bad_paths(tmp_path):
     assert not ok
 
 
-def test_dpad_left_press_is_seen_once_per_press():
+def test_dpad_left_and_cross_presses_are_seen_once_per_press():
     import io
     import struct
-    from rover_bringup.rover_dashboard import dpad_left_presses
+    from rover_bringup.rover_dashboard import pad_presses
     ev = lambda v, kind=0x02, n=6: struct.pack('IhBB', 0, v, kind, n)  # noqa: E731
     stream = (ev(-32767, 0x82)              # initial state: held at start, not a press
+              + ev(1, 0x81, 0)                    # Cross held at start: not a press
               + ev(0) + ev(-32767) + ev(-32767)   # one press (repeat event ignored)
               + ev(32767) + ev(0)                 # right: not a press
               + ev(-32767, n=0)                   # left stick X: not the D-pad
-              + ev(-32767) + ev(0))               # second press
-    assert len(list(dpad_left_presses(io.BytesIO(stream)))) == 2
+              + ev(1, 0x01, 0) + ev(0, 0x01, 0)   # Cross press + release
+              + ev(1, 0x01, 1)                    # Circle: not Cross
+              + ev(-32767) + ev(0))               # second D-pad press
+    assert list(pad_presses(io.BytesIO(stream))) == ['dpad_left', 'cross', 'dpad_left']

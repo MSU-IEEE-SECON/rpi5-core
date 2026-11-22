@@ -44,6 +44,7 @@ LOC_TOL = 2 * IN           # A3
 DETECT_R = 24 * IN         # P1
 DETECT_DEG = 75.0
 FLAG_S = 3.0               # P2
+FLAG_ZONE = (0.05, 0.30, 0.06)   # P2 LiDAR flag: lowered = points 5-30 cm ahead of the LiDAR, within 6 cm of its axis
 LAPTIME_S = 165.0          # D1: 2:45, including the 30 s tire change
 TIRE_S = 30.0
 
@@ -133,3 +134,13 @@ def car_in_view(pts, lidar_pose=None, loc=None, min_pts=3):
         k = np.flatnonzero(keep)
         keep[k[dn < 0.04]] = False
     return float(r[keep].min()) if keep.sum() >= min_pts else None
+
+
+# ---- P2: is the start flag lowered in front of the LiDAR? -------------------------------
+def flag_points(pts, zone=FLAG_ZONE):
+    """Number of LiDAR points (x forward, y left, m) in the flag zone straight ahead.
+    From the start box the next thing ahead is ~1.8 m away and the start opening's sides are
+    ~19 cm to each side, so only a lowered flag (or a hand) lands here."""
+    pts = np.asarray(pts, float).reshape(-1, 2)
+    x0, x1, hw = zone
+    return int(((pts[:, 0] >= x0) & (pts[:, 0] <= x1) & (np.abs(pts[:, 1]) <= hw)).sum())

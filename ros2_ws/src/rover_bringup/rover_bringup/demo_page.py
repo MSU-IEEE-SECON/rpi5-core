@@ -90,7 +90,7 @@ function update(){for(const r of D.reqs){const need=Math.round(r.need*100);
  if(run.states&&run.states.includes('PIT_STOP')&&!$('lap-pit').dataset.set){$('lap-pit').checked=true;$('lap-pit').dataset.set=1}
  const d=D.det;$('det-live').textContent=d?`counting: ${d.seen}/${d.n} scans, now ${d.last?(d.last/0.0254).toFixed(1)+' in':'no car'}`:(D.tracking?'pose known':'');
  const f=D.flag;$('flag-on').checked=D.start_on_flag;
- $('flag-live').textContent=`camera: ${f?(f.raised?'RAISED':'lowered')+' (green '+(f.green*100).toFixed(1)+'%)':'no flag data (camera off?)'}; rover: ${D.lap_state||'-'}${D.lap&&D.lap.flag_s!=null?'; flag seen to moving '+D.lap.flag_s+' s':''}`;
+ const lf=D.lflag;$('flag-live').textContent=`LiDAR: ${lf?(lf.raised?'RAISED':'lowered')+' ('+lf.pts+' pts ahead)':'no data (laps running?)'}; camera: ${f?(f.raised?'RAISED':'lowered')+' (green '+(f.green*100).toFixed(1)+'%)':'no data'}; rover: ${D.lap_state||'-'}${D.lap&&D.lap.flag_s!=null?'; flag seen to moving '+D.lap.flag_s+' s':''}`;
  const t=D.tags;$('tag-live').textContent=t?(t.tags.length?t.tags.map(x=>`tag ${x.id} at ~${x.dist_in} in (margin ${x.margin})`).join('; '):'no tag in view'):'no tag data (camera off?)'}
 async function poll(){try{D=await j('/api/demo');if(!built)build();update();$('conn').textContent='connected'}catch(e){$('conn').textContent='no connection'}}
 poll();setInterval(poll,1000);

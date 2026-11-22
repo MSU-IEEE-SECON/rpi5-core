@@ -13,7 +13,9 @@ after `laps` laps. B / a stick = manual.
 It stops (LOST) if the walls stop matching the map for ~1 s.
 
 Start on the green flag (rubric P2): while ~/rover_data/start_on_flag exists (dashboard Demo page),
-after AUTO it holds still (FLAG) until camera/flag goes from lowered to raised, then drives.
+after AUTO it holds still (FLAG) until the flag goes from lowered to raised, then drives.
+The flag is read by the LiDAR (flag_source 'lidar': something 5-30 cm straight ahead = lowered,
+2 clear scans = raised; published on lidar/flag) or by the camera's green check ('camera').
 """
 import json
 import math
@@ -29,6 +31,7 @@ from sensor_msgs.msg import Imu, LaserScan
 from std_msgs.msg import Bool, Float32MultiArray, String
 
 from rover_bringup import arena as A
+from rover_bringup import demo_trials as D
 from rover_bringup import lidar_calib
 from rover_bringup.bug2 import Bug2Lap, LapParams
 from rover_bringup.imu_heading import ImuHeading, quat_yaw, wrap
@@ -46,6 +49,7 @@ class LapDriver(Node):
         for name, val in vars(LapParams()).items():
             self.declare_parameter(name, val)
         self.declare_parameter('min_range', 0.12)
+        self.declare_parameter('flag_source', 'lidar')   # or 'camera'
         self.declare_parameter('laser_yaw_deg', 180.0)     # overridden by lidar_calib.json
         self.declare_parameter('laser_mirror', False)
         self.declare_parameter('self_mask_file', os.path.join(
@@ -120,7 +124,9 @@ class LapDriver(Node):
         self.flag, self.flag_t = None, 0.0           # newest camera/flag 'raised', when it came
         self.flag_wait = self.flag_low = False
         self.flag_go = self.flag_lat = None
+        self.flag_clear = 0
         self.create_subscription(String, 'camera/flag', self.on_flag, 10)
+        self.lflag_pub = self.create_publisher(String, 'lidar/flag', 10)
         # IMU: the firmware's /imu type isn't fixed here; subscribe once the topic shows up
         self.imu = ImuHeading()
         self.imu_sub = None
@@ -138,12 +144,12 @@ class LapDriver(Node):
         except Exception:  # noqa: BLE001
             return 1.0, {}
 
-    def _local_points(self, msg):
+    def _local_points(self, msg, min_r=None):
         """Scan -> points in the LiDAR's rover-aligned frame (x forward, y left)."""
         n = len(msg.ranges)
         raw = msg.angle_min + np.arange(n) * msg.angle_increment
         r = np.asarray(msg.ranges, float)
-        ok = np.isfinite(r) & (r >= float(self.get_parameter('min_range').value)) & (r < 8.0)
+        ok = np.isfinite(r) & (r >= (min_r or float(self.get_parameter('min_range').value))) & (r < 8.0)
         if self.mask:
             nb = int(round(360.0 / self.mask_bin))
             b = (np.floor(np.degrees(raw) % 360.0 / self.mask_bin).astype(int)) % nb
@@ -212,6 +218,8 @@ class LapDriver(Node):
         self.cam_used += len(pts)
 
     def on_flag(self, msg):
+        if self.get_parameter('flag_source').value != 'camera':
+            return
         try:
             self.flag, self.flag_t = bool(json.loads(msg.data)['raised']), time.monotonic()
         except (ValueError, KeyError):
@@ -229,7 +237,7 @@ class LapDriver(Node):
             self.get_logger().info('FLAG raised: go')
             return False
         self.stop()
-        self._log('FLAG', 'waiting for the flag: ' + ('no camera/flag data' if not fresh else
+        self._log('FLAG', 'waiting for the flag: ' + ('no flag data' if not fresh else
                   'raised; lower it first' if not self.flag_low else 'lowered, watching'))
         return True
 
@@ -253,6 +261,11 @@ class LapDriver(Node):
         self.last_t = now
         pts = self._local_points(msg)
         f = self.p.lidar_fwd
+        if self.get_parameter('flag_source').value == 'lidar':
+            n = D.flag_points(self._local_points(msg, min_r=0.05))   # C1 reads from 5 cm
+            self.flag_clear = 0 if n >= 3 else self.flag_clear + 1
+            self.flag, self.flag_t = self.flag_clear >= 2, now
+            self.lflag_pub.publish(String(data=json.dumps({'raised': self.flag, 'pts': n})))
         if not self.enabled:
             self._publish_state('DISABLED')
             return

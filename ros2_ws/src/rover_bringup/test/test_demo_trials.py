@@ -61,3 +61,12 @@ def test_green_flag_fraction_sees_green_only_in_its_region():
     rgb[10:60, 100:220] = (20, 160, 60)                       # green flag, raised into the top
     _, U, V = cv.rgb_to_yuv(rgb)
     assert abs(cv.green_fraction(U, V) - 50 * 120 / (96 * 320)) < 0.005   # flag area / top 40%
+
+
+def test_lidar_flag_zone_sees_a_lowered_flag_only():
+    import numpy as np
+    course = np.array([[1.8, y] for y in np.linspace(-0.1, 0.1, 20)])      # course ahead, 1.8 m
+    sides = np.array([[0.1, 0.19], [0.2, -0.19], [0.15, 0.2]])             # start opening sides
+    flag = np.array([[0.08, y] for y in np.linspace(-0.04, 0.04, 9)])      # flag down, ~3 in ahead
+    assert D.flag_points(np.vstack([course, sides])) == 0
+    assert D.flag_points(np.vstack([course, sides, flag])) == 9

@@ -41,25 +41,32 @@ ACTIONS = {'lap': 'lap', 'start': 'hallway', 'stop': 'stop', 'restart': 'restart
            'camlive': 'camlive'}
 
 
-# ---- controller: D-pad left = start (or restart) laps -------------------------------
+# ---- controller: D-pad left = start (or restart) laps; Cross = P1 trial start/stop ----
 # joy_node only runs inside the lap launch, so the dashboard (always running) reads the pad itself.
 JS_DEV = '/dev/input/js0'
 DPAD_X_AXIS = 6                # DualSense on Linux: 0/1 left stick, 2 L2, 3/4 right stick, 5 R2, 6/7 D-pad
+CROSS_BUTTON = 0               # DualSense on Linux: 0 Cross, 1 Circle, 2 Triangle, 3 Square
 
 
-def dpad_left_presses(f, axis=DPAD_X_AXIS):
-    """Linux joystick events (8 bytes: time, value, type, number) -> yields once per D-pad left press."""
+def pad_presses(f, axis=DPAD_X_AXIS, cross=CROSS_BUTTON):
+    """Linux joystick events (8 bytes: time, value, type, number) -> yields 'dpad_left' or 'cross'
+    once per press."""
     left = False
     while True:
         ev = f.read(8)
         if len(ev) < 8:
             return
         _, value, kind, num = struct.unpack('IhBB', ev)
-        if kind & 0x02 and num == axis:            # axis event (0x80 = initial state)
+        if kind & 0x80:                            # initial state on open: not a press
+            left = kind & 0x02 and num == axis and value < -16000 or left
+            continue
+        if kind & 0x02 and num == axis:
             now = value < -16000
-            if now and not left and not kind & 0x80:
-                yield
+            if now and not left:
+                yield 'dpad_left'
             left = now
+        elif kind & 0x01 and num == cross and value == 1:
+            yield 'cross'
 
 
 def watch_dpad(model, log=print):
@@ -74,12 +81,31 @@ def watch_dpad(model, log=print):
                 time.sleep(0.2)
         log('D-pad left: %s' % (model.run_action('lap')[1],))
 
+    def p1_trial():
+        """Cross: start counting a P1 trial; Cross again: stop and record it (rumble 1x pass, 2x fail)."""
+        if model.enable:
+            return
+        if model.det is None:
+            model.demo_op({'op': 'detect_start', 'board': False})
+            log('Cross: P1 counting started')
+            model.rumble(1, 0.15)
+            return
+        ok, res = model.demo_op({'op': 'detect_stop'})
+        if not ok:
+            log('Cross: P1 ' + str(res))
+            model.rumble(3, 0.1)
+            return
+        model.trials.add('P1', res['ok'], **res)
+        log('Cross: P1 trial recorded: %s (%d/%d scans)' % ('pass' if res['ok'] else 'fail', res['seen'], res['scans']))
+        model.rumble(1 if res['ok'] else 2, 0.4)
+
     def loop():
         while True:
             try:
                 with open(JS_DEV, 'rb', buffering=0) as f:
-                    for _ in dpad_left_presses(f):
-                        threading.Thread(target=restart_laps, daemon=True).start()
+                    for what in pad_presses(f):
+                        threading.Thread(target=restart_laps if what == 'dpad_left' else p1_trial,
+                                         daemon=True).start()
             except OSError:
                 pass                               # no controller (yet), or it disconnected
             time.sleep(2.0)
@@ -198,8 +224,9 @@ class Model:
         self.last_error = None
         # Demo page (rubric trials)
         self.trials = D.TrialLog()
-        self.flag = self.tags = None
-        self.flag_t = self.tags_t = 0.0
+        self.flag = self.tags = self.lflag = None
+        self.flag_t = self.tags_t = self.lflag_t = 0.0
+        self.rumble = lambda times, secs: None      # set by main() (joy/set_feedback)
         self.scan_full = []
         self.loc = A.Localizer()
         self.det = None                # P1 counting: {'n', 'seen', 'rmin', 'rmax', 'last', 'track'}
@@ -379,6 +406,7 @@ class Model:
                 det = {k: (None if v == float('inf') else v) for k, v in self.det.items() if k != 'track'}
             return {'reqs': self.trials.summary(),
                     'flag': self.flag if now - self.flag_t < 1.0 else None,
+                    'lflag': self.lflag if now - self.lflag_t < 1.0 else None,
                     'tags': self.tags if now - self.tags_t < 3.0 else None,
                     'lap': self.lap_info if now - self.lap_info_t < 2.0 else None,
                     'lap_state': self.lap_state if now - self.lap_state_t < 2.0 else None,
@@ -683,6 +711,21 @@ def main(args=None):
                 pass
         return cb
     node.create_subscription(String, 'camera/flag', on_json('flag'), 10)
+    node.create_subscription(String, 'lidar/flag', on_json('lflag'), 10)
+
+    from sensor_msgs.msg import JoyFeedback
+    fb_pub = node.create_publisher(JoyFeedback, 'joy/set_feedback', 10)
+
+    def rumble(times, secs):
+        # ponytail: joy_node runs only inside the lap launch; without it there's no rumble (the log still says it)
+        def go():
+            for _ in range(times):
+                fb_pub.publish(JoyFeedback(type=JoyFeedback.TYPE_RUMBLE, id=0, intensity=1.0))
+                time.sleep(secs)
+                fb_pub.publish(JoyFeedback(type=JoyFeedback.TYPE_RUMBLE, id=0, intensity=0.0))
+                time.sleep(0.2)
+        threading.Thread(target=go, daemon=True).start()
+    model.rumble = rumble
     node.create_subscription(String, 'camera/tags', on_json('tags'), 10)
 
     from rcl_interfaces.msg import Log
