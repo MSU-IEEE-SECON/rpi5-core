@@ -95,7 +95,7 @@ def watch_dpad(model, log=print):
             log('Cross: P1 ' + str(res))
             model.rumble(3, 0.1)
             return
-        model.trials.add('P1', res['ok'], **res)
+        model.trials.add('P1', res['ok'], **{k: v for k, v in res.items() if k != 'ok'})
         log('Cross: P1 trial recorded: %s (%d/%d scans)' % ('pass' if res['ok'] else 'fail', res['seen'], res['scans']))
         model.rumble(1 if res['ok'] else 2, 0.4)
 
