@@ -153,3 +153,5 @@ left opening is clear). Sim only so far; the pit layout is from Bowen's notebook
 New for it: start on the green flag (camera `camera/flag`, lap driver waits while
 `~/rover_data/start_on_flag` exists) and AprilTag reads (`camera/tags`, ~1 Hz). Neither is tested on
 the rover yet. Pivot corners + speed-up (b34ba00, 5c9010f) also not yet run on the board.
+
+**Nov 23 (see `docs/aar/2026-11-23_perception-demo-trials.md`):** perception rubric done on the rover: P1 20/20, P2 10/10, P3 24/24 (results also in `Desktop\CAPSTONE\Perception_Demo_Results.xlsx`). The start flag is read by the LiDAR (`flag_source: lidar`, 5-30 cm ahead); P1 runs from the controller (Cross starts/stops a trial). After a reboot, restart laps once if `/imu` is missing (manual driving fails too).
