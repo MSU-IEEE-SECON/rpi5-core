@@ -165,9 +165,10 @@ def green_fraction(U, V, roi=(0.0, 0.0, 1.0, 0.4), d=14):
     return float(((u < 128 - d) & (v < 128 - d)).mean()) if u.size else 0.0
 
 
-def read_tags(detector, gray, f=700.0, size=0.068):
+def read_tags(detector, gray, f=700.0, size=0.068 * 5 / 9):
     """AprilTags in a grey picture -> [{'id', 'dist_in' (from the tag's size in pixels),
-    'margin'}], best (largest) first."""
+    'margin'}], best (largest) first. The corners are the black border's, which on a
+    tagStandard41h12 is 5 of its 9 cells: 5/9 of the 68 mm printed tag (checked: 16 in by tape)."""
     out = []
     for t in detector.detect(gray):
         c = t.corners
