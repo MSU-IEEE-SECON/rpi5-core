@@ -266,7 +266,7 @@ class Model:
 
     def _on_scan(self, angle_min, angle_inc, ranges):
         pts = rover_points(angle_min, angle_inc, ranges, self.yaw, self.mirror,
-                           self.mask_bin, self.mask)
+                           self.mask_bin, self.mask, min_range=0.05)   # C1 reads from 5 cm (P1 up close)
         with self.lock:
             self.scan = pts[::2] if len(pts) > 400 else pts
             self.scan_full = pts
@@ -284,6 +284,9 @@ class Model:
             pose = self.loc.update(pts)
         r = D.car_in_view(pts, pose, self.loc)
         with self.lock:
+            if r is None and not det['seen']:      # car not inside 24 in yet: not a scan of the trial
+                det['before'] += 1
+                return
             det['n'] += 1
             if r is not None:
                 det['seen'] += 1
@@ -437,17 +440,21 @@ class Model:
         if op == 'detect_start':
             with self.lock:
                 self.det = {'n': 0, 'seen': 0, 'rmin': float('inf'), 'rmax': 0.0, 'last': None,
-                            'track': bool(b.get('board'))}
+                            'before': 0, 'track': bool(b.get('board'))}
             return True, 'counting scans'
         if op == 'detect_stop':
             with self.lock:
                 det, self.det = self.det, None
-            if not det or not det['n']:
+            if not det or not det['n'] + det['before']:
                 return False, 'no scans counted'
-            rate = det['seen'] / det['n']
+            # Scans count from the first time the car is seen inside 24 in. It must be seen first at
+            # 22 in or more (so a car only seen up close fails), then in >= 80% of the scans after.
+            rate = det['seen'] / det['n'] if det['n'] else 0.0
+            first = det['rmax'] / D.IN
             return True, {'scans': det['n'], 'seen': det['seen'], 'rate': round(rate, 3),
                           'rmin_in': None if not det['seen'] else round(det['rmin'] / D.IN, 1),
-                          'rmax_in': round(det['rmax'] / D.IN, 1), 'ok': rate >= 0.8}
+                          'rmax_in': round(first, 1), 'before': det['before'],
+                          'ok': rate >= 0.8 and first >= D.FIRST_SEEN_IN}
         if op == 'flag_mode':
             path = os.path.join(DATA, 'start_on_flag')
             if b.get('on'):

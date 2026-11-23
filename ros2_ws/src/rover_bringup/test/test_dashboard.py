@@ -133,3 +133,22 @@ def test_dpad_left_and_cross_presses_are_seen_once_per_press():
               + ev(1, 0x01, 1)                    # Circle: not Cross
               + ev(-32767) + ev(0))               # second D-pad press
     assert list(pad_presses(io.BytesIO(stream))) == ['dpad_left', 'cross', 'dpad_left']
+
+
+def test_p1_counts_from_the_first_sighting_inside_24_in(tmp_path, monkeypatch):
+    import rover_bringup.rover_dashboard as RD
+    m = RD.Model()
+    m.trials = RD.D.TrialLog(str(tmp_path / 't.json'))
+    car = lambda d: [(d, y) for y in (-0.02, 0.0, 0.02)]  # noqa: E731
+    m.demo_op({'op': 'detect_start', 'board': False})
+    for _ in range(20):
+        m._count_car(car(0.70), m.det)                    # 27.6 in: not yet a scan of the trial
+    for d in (0.60, 0.50, 0.40, 0.30, 0.20, 0.10, 0.06):  # seen all the way in, down to 2.4 in
+        m._count_car(car(d), m.det)
+    ok, res = m.demo_op({'op': 'detect_stop'})
+    assert ok and res['ok'] and res['scans'] == 7 and res['before'] == 20
+    m.demo_op({'op': 'detect_start', 'board': False})
+    for d in (0.70, 0.40, 0.30):                          # first seen at 15.7 in: fails
+        m._count_car(car(d), m.det)
+    ok, res = m.demo_op({'op': 'detect_stop'})
+    assert ok and not res['ok']

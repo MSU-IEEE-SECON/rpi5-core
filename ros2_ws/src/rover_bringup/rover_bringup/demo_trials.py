@@ -43,6 +43,7 @@ REQ = {r[0]: r for r in REQS}
 LOC_TOL = 2 * IN           # A3
 DETECT_R = 24 * IN         # P1
 DETECT_DEG = 75.0
+FIRST_SEEN_IN = 22.0       # P1: the car must be seen first at 22 in or more (placed past 24 in)
 FLAG_S = 3.0               # P2
 FLAG_ZONE = (0.05, 0.30, 0.06)   # P2 LiDAR flag: lowered = points 5-30 cm ahead of the LiDAR, within 6 cm of its axis
 LAPTIME_S = 165.0          # D1: 2:45, including the 30 s tire change
