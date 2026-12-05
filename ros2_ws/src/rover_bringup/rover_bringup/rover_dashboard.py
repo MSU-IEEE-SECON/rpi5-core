@@ -39,7 +39,7 @@ PORT = int(os.environ.get('ROVER_DASHBOARD_PORT', '8080'))
 ACTIONS = {'lap': 'lap', 'start': 'hallway', 'stop': 'stop', 'restart': 'restart',
            'look': 'look', 'snapshot': 'snapshot', 'mask': 'mask', 'calibrate': 'calibrate',
            'diag': 'diag', 'fwinfo': 'fwinfo', 'camcheck': 'camcheck', 'netcheck': 'netcheck', 'camshot': 'camshot', 'tagtest': 'tagtest',
-           'camlive': 'camlive'}
+           'camlive': 'camlive', 'flagdiag': 'flagdiag'}
 
 
 # ---- controller: D-pad left = start (or restart) laps; Cross = P1 trial start/stop ----

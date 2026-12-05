@@ -168,6 +168,19 @@ dtoverlay=pwm,pin=12,func=4
     start)   LAUNCH=lap.launch.py start_demo ;;                   # arena laps (same as lap)
     lap)     stop_demo; LAUNCH=lap.launch.py start_demo ;;        # arena laps (Bug2)
     hallway) stop_demo; LAUNCH=demo.launch.py start_demo ;;       # archived hallway demo
+    flagdiag)    # flag servo: what GPIO/PWM access this Pi gives us (no sudo)
+        uname -r; id
+        ls -l /dev/gpiochip* /dev/gpiomem* 2>&1
+        echo "== config.txt tail:"; tail -n 6 /boot/firmware/config.txt
+        echo "== overlays:"; ls /boot/firmware/overlays 2>&1 | grep -i -E '^pwm' | tr '
+' ' '; echo
+        for c in /sys/class/pwm/pwmchip*; do echo "$c -> $(readlink -f $c) npwm=$(cat $c/npwm)"; ls -l $c/pwm0 2>/dev/null | head -5; done
+        for n in $(find /proc/device-tree -maxdepth 6 -name 'pwm@*' 2>/dev/null); do
+            echo "$n status=$(tr -d ' ' < $n/status 2>/dev/null) clocks=$(od -An -tx4 $n/clocks 2>/dev/null) rates=$(od -An -tu4 $n/assigned-clock-rates 2>/dev/null)"; done
+        systemctl status flag-pwm --no-pager 2>&1 | tail -n 4
+        for m in lgpio gpiod gpiozero RPi.GPIO; do python3 -c "import $m; print('$m', getattr($m,'__version__','ok'))" 2>&1 | tail -n 1; done
+        command -v pinctrl raspi-gpio gpioset gpioinfo 2>&1
+        ;;
     diag)    # where is each rover program stuck? (Python stacks go into ~/demo.log)
         for pat in drive_bridge lap_driver; do
             for pid in $(pgrep -f "lib/rover_bringup/$pat"); do
