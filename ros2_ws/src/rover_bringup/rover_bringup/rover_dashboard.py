@@ -27,6 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from rover_bringup import arena as A
 from rover_bringup import demo_trials as D
+from rover_bringup import flag_servo as F
 from rover_bringup import lidar_calib
 from rover_bringup.demo_page import DEMO_PAGE
 
@@ -49,9 +50,10 @@ CROSS_BUTTON = 0               # DualSense on Linux: 0 Cross, 1 Circle, 2 Triang
 
 
 def pad_presses(f, axis=DPAD_X_AXIS, cross=CROSS_BUTTON):
-    """Linux joystick events (8 bytes: time, value, type, number) -> yields 'dpad_left' or 'cross'
-    once per press."""
+    """Linux joystick events (8 bytes: time, value, type, number) -> yields 'dpad_left',
+    'dpad_up', 'dpad_down' or 'cross' once per press (D-pad Y is the next axis; up is negative)."""
     left = False
+    vert = 0
     while True:
         ev = f.read(8)
         if len(ev) < 8:
@@ -65,6 +67,11 @@ def pad_presses(f, axis=DPAD_X_AXIS, cross=CROSS_BUTTON):
             if now and not left:
                 yield 'dpad_left'
             left = now
+        elif kind & 0x02 and num == axis + 1:
+            now = -1 if value < -16000 else 1 if value > 16000 else 0
+            if now and now != vert:
+                yield 'dpad_up' if now < 0 else 'dpad_down'
+            vert = now
         elif kind & 0x01 and num == cross and value == 1:
             yield 'cross'
 
@@ -104,6 +111,9 @@ def watch_dpad(model, log=print):
             try:
                 with open(JS_DEV, 'rb', buffering=0) as f:
                     for what in pad_presses(f):
+                        if what in ('dpad_up', 'dpad_down'):   # flag by hand, AUTO on or off
+                            log('D-pad: ' + model.servo.set(up=what == 'dpad_up')[1])
+                            continue
                         threading.Thread(target=restart_laps if what == 'dpad_left' else p1_trial,
                                          daemon=True).start()
             except OSError:
@@ -231,6 +241,8 @@ class Model:
         self.loc = A.Localizer()
         self.det = None                # P1 counting: {'n', 'seen', 'rmin', 'rmax', 'last', 'track'}
         self.run = {}                  # newest AUTO run: t0, states seen, seconds to DONE
+        self.servo = F.FlagServo()     # flag-raise servo (pin 32); opens the GPIO on first move
+        self.flag_laps = 0             # laps done in the last lap/info, to raise the flag once at lap 3
         self.reload_calib()
 
     def reload_calib(self):
@@ -305,6 +317,11 @@ class Model:
             setattr(self, key, value)
             if hasattr(self, key + '_t'):
                 setattr(self, key + '_t', time.monotonic())
+        if key == 'lap_info' and isinstance(value, dict) and 'laps' in value:
+            laps, prev = int(value.get('laps') or 0), self.flag_laps
+            self.flag_laps = laps
+            if prev < F.RAISE_AT_LAPS <= laps:
+                print('lap %d: %s' % (laps + 1, self.servo.set(up=True)[1]), flush=True)
 
     # ---- actions --------------------------------------------------------------
     def run_action(self, name, cmd=None):
@@ -336,6 +353,9 @@ class Model:
                 return False, str(e)
             proc = self.proc
         threading.Thread(target=self._pump, args=(proc,), daemon=True).start()
+        if name == 'lap':                  # every race starts with the flag down
+            self.flag_laps = 0
+            self.servo.set(up=False)
         return True, f'running {name}'
 
     def deploy(self, data):
@@ -394,6 +414,7 @@ class Model:
                           'fov': self.fov, 'found': bool(self.calib), 'mask_bins': len(self.mask)},
                 'action': dict(self.action) if self.action else None,
                 'version': deployed_version(ROOT),
+                'flag_servo': self.servo.state(),
                 'camera': self.cam_info if now - self.cam_info_t < 5.0 else None,
                 'cam_age': live_age(),
                 'action_out': list(self.action_out)[-int(self.out_tail):],
@@ -626,7 +647,7 @@ def make_handler(model):
                 data = self.rfile.read(n)
                 ok, msg = model.deploy(data)
                 return self._send({'ok': ok, 'msg': msg}, code=200 if ok else 409)
-            if self.path not in ('/api/action', '/api/calib', '/api/demo'):
+            if self.path not in ('/api/action', '/api/calib', '/api/demo', '/api/flag'):
                 return self._send({'error': 'not found'}, code=404)
             try:
                 n = int(self.headers.get('Content-Length', '0'))
@@ -638,6 +659,12 @@ def make_handler(model):
                     ok, msg = model.demo_op(body)
                 except (KeyError, ValueError, TypeError, OSError) as e:
                     ok, msg = False, f'bad request: {e!r}'
+                return self._send({'ok': ok, 'msg': msg}, code=200 if ok else 409)
+            if self.path == '/api/flag':           # {"up": true/false}, or {"us": 1500} to tune
+                us = body.get('us')
+                if not isinstance(body.get('up'), bool) and not isinstance(us, int):
+                    return self._send({'ok': False, 'msg': 'send {"up": true/false} or {"us": 500-2500}'}, code=400)
+                ok, msg = model.servo.set(up=body.get('up'), us=us)
                 return self._send({'ok': ok, 'msg': msg}, code=200 if ok else 409)
             if self.path == '/api/calib':
                 if not isinstance(body.get('laser_mirror'), bool):
@@ -825,7 +852,10 @@ a{color:var(--acc)}
 <button onclick="act('start')">Hallway demo<small>archived mode</small></button>
 <button onclick="act('restart')">Restart<small>same mode again</small></button>
 <button onclick="act('stop')">Stop<small>shut the demo down</small></button>
+<button onclick="flag(true)">Flag up<small>or D-pad up; auto at lap 3</small></button>
+<button onclick="flag(false)">Flag down<small>or D-pad down; auto at lap start</small></button>
 </div>
+<div class="kv" id="flagst"></div>
 <h2 style="margin-top:14px">LiDAR tools</h2>
 <div class="grid">
 <button onclick="act('look')">Look<small>20 s direction check</small></button>
@@ -857,6 +887,8 @@ function pill(el,label,val,cls){el.innerHTML=label+' <b class="'+cls+'">'+val+'<
 async function j(u,o){const r=await fetch(u,o);return r.json()}
 async function act(name,ask){if(ask&&!confirm(ask))return;
  const r=await j('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});
+ if(!r.ok)alert(r.msg);poll()}
+async function flag(up){const r=await j('/api/flag',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({up})});
  if(!r.ok)alert(r.msg);poll()}
 async function flipMirror(m){if(!confirm('Set Mirrored to '+(m?'yes':'no')+'? (Upside-down LiDAR on this rover = no.)'))return;
  const r=await j('/api/calib',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({laser_mirror:m})});alert(r.msg);poll()}
@@ -909,6 +941,7 @@ function render(){const s=status;if(!s)return;
   ' <button style="padding:1px 8px;font-size:12px" onclick="flipMirror('+!s.calib.mirror+')">change</button>',
   'View arc':'+'+s.calib.fov[0]+'° / −'+s.calib.fov[1]+'°','Self mask':s.calib.mask_bins?s.calib.mask_bins+' bins':'none',
   'Calibration':s.calib.found?'loaded':'not found (defaults)'});
+ const F=s.flag_servo||{};$('flagst').textContent='Flag: '+(F.error?'error: '+F.error:F.us==null?'not moved yet':(F.up===true?'UP':F.up===false?'DOWN':'moved')+' ('+F.us+' us, '+F.how+')');
  const L=s.lap,IN=0.0254;kv($('lap'),L?{'State':L.state,'Position':(L.x/IN).toFixed(1)+', '+(L.y/IN).toFixed(1)+' in',
   'Heading':(L.th*180/Math.PI).toFixed(0)+'°','Leg / laps':L.leg+' / '+L.laps,'Match q':L.q}:{});
  if(s.action){const a=s.action;$('act-title').textContent='Last command: '+a.name+(a.rc===null?' (running…)':a.rc===0?' (done)':' (exit '+a.rc+')');

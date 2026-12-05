@@ -152,3 +152,25 @@ def test_p1_counts_from_the_first_sighting_inside_24_in(tmp_path, monkeypatch):
         m._count_car(car(d), m.det)
     ok, res = m.demo_op({'op': 'detect_stop'})
     assert ok and not res['ok']
+
+
+def test_flag_dpad_up_down_and_raise_once_at_lap_3():
+    import io
+    import struct
+    from rover_bringup.flag_servo import FlagServo, UP_US, DOWN_US
+    ev = lambda v, n=7: struct.pack('IhBB', 0, v, 0x02, n)  # noqa: E731
+    stream = ev(-32767) + ev(-32767) + ev(0) + ev(32767) + ev(0) + ev(-32767, n=1)
+    assert list(D.pad_presses(io.BytesIO(stream))) == ['dpad_up', 'dpad_down']
+    sent = []
+    m = D.Model()
+    m.servo = FlagServo(opener=lambda: (sent.append, 'fake'))
+    for laps in (0, 1, 1, 2, 2, 3):
+        m.set('lap_info', {'laps': laps})
+    m.set('lap_info', {'state': 'LOST'})                  # no 'laps': must not re-arm the raise
+    m.set('lap_info', {'laps': 2})
+    assert sent == [UP_US] and m.servo.state()['up'] is True
+    assert m.servo.set(up=False)[0] and sent[-1] == DOWN_US
+    assert m.servo.set(us=9999)[0] and sent[-1] == 2500     # clamped to a safe pulse
+    bad = FlagServo(opener=lambda: (_ for _ in ()).throw(RuntimeError('no gpio')))
+    ok, msg = bad.set(up=True)
+    assert not ok and 'no gpio' in msg and bad.state()['error']

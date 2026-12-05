@@ -1,0 +1,79 @@
+"""flag_servo: the flag-raise servo on GPIO12 (physical pin 32), driven by the dashboard.
+
+Down for the race, up when lap 3 starts (lap/info 'laps' reaches RAISE_AT_LAPS); D-pad up/down on
+the controller and the dashboard buttons move it by hand. Wiring: signal to pin 32, servo power
+from 5 V (not the Pi's 3.3 V), servo ground to a Pi ground.
+
+Pulses come from python3-lgpio if it is installed, else from the Pi 5's hardware PWM (needs
+`dtoverlay=pwm,pin=12,func=4` in /boot/firmware/config.txt and a reboot). UNTESTED on the rover.
+"""
+import glob
+import os
+import threading
+import time
+
+PIN = 12                       # BCM GPIO12 = physical pin 32 (PWM0 channel 0 on the Pi 5)
+DOWN_US, UP_US = 1000, 2000    # pulse widths (us). Tune with POST /api/flag {"us": ...}, then set here.
+RAISE_AT_LAPS = 2              # raise when 2 laps are done (lap 3 starts)
+
+
+def _write(path, value):
+    with open(path, 'w') as f:
+        f.write(str(value))
+
+
+def _open():
+    """-> (send(us), how). Raises RuntimeError if neither lgpio nor hardware PWM is available."""
+    try:
+        import lgpio
+    except ImportError:
+        lgpio = None
+    if lgpio:
+        for chip in (0, 4):    # the Pi 5's header is gpiochip4 on older kernels, gpiochip0 on newer
+            try:
+                h = lgpio.gpiochip_open(chip)
+            except lgpio.error:
+                continue
+            if 'rp1' in lgpio.gpiochip_get_info(h)[3]:
+                lgpio.gpio_claim_output(h, PIN, 0)
+                return (lambda us: lgpio.tx_servo(h, PIN, us, 50)), 'lgpio'
+            lgpio.gpiochip_close(h)
+    for chip in sorted(glob.glob('/sys/class/pwm/pwmchip*')):
+        try:
+            if open(chip + '/npwm').read().strip() != '4':     # the RP1 PWM block has 4 channels
+                continue
+            ch = chip + '/pwm0'
+            if not os.path.isdir(ch):
+                _write(chip + '/export', 0)
+                time.sleep(0.2)
+            _write(ch + '/period', 20_000_000)                  # 50 Hz
+            _write(ch + '/enable', 1)
+            return (lambda us: _write(ch + '/duty_cycle', us * 1000)), 'hardware PWM ' + ch
+        except OSError:
+            continue
+    raise RuntimeError('no python3-lgpio and no hardware PWM on GPIO12 '
+                       '(add dtoverlay=pwm,pin=12,func=4 to /boot/firmware/config.txt, reboot)')
+
+
+class FlagServo:
+    def __init__(self, opener=_open):
+        self.opener = opener
+        self.send = self.how = self.up = self.us = self.error = None
+        self.lock = threading.Lock()
+
+    def set(self, up=None, us=None):
+        """Raise (up=True), lower (up=False), or send a raw pulse width (us, for tuning)."""
+        with self.lock:
+            us = int(min(2500, max(500, us if us is not None else UP_US if up else DOWN_US)))
+            try:
+                if self.send is None:
+                    self.send, self.how = self.opener()
+                self.send(us)
+            except Exception as e:  # noqa: BLE001  (no GPIO, permissions, ...: report, never crash)
+                self.error = f'{type(e).__name__}: {e}'
+                return False, 'flag servo: ' + self.error
+            self.up, self.us, self.error = up, us, None
+            return True, 'flag %s (%d us, %s)' % ({True: 'UP', False: 'DOWN'}.get(up, 'moved'), us, self.how)
+
+    def state(self):
+        return {'up': self.up, 'us': self.us, 'how': self.how, 'error': self.error}

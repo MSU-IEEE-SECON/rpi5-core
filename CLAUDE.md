@@ -100,6 +100,7 @@ A battery swap reboots the Pi. Laps do not autostart after a reboot (the dashboa
 | Main loop: scan to points, localize, relocalize/LOST, publish `/cmd_vel` | `rover_bringup/lap_driver.py` |
 | Racing-line planner, obstacle grid, speed learning | `rover_bringup/path_lap.py` |
 | Camera: streaming, floor mapping, paint/car detection | `camera_node.py`, `camera_vision.py`, `v4l2cam.py` |
+| Flag servo (pin 32): lap 3 raise, D-pad up/down | `rover_bringup/flag_servo.py`, `rover_dashboard.py` |
 | Controller AUTO toggle | `rover_bringup/joy_enable.py` |
 | Dashboard (web UI, deploy, actions) | `rover_bringup/rover_dashboard.py` |
 | Demo rubric trials page (`/demo`), measurements, website export | `demo_trials.py`, `demo_page.py` |
@@ -155,3 +156,5 @@ New for it: start on the green flag (camera `camera/flag`, lap driver waits whil
 the rover yet. Pivot corners + speed-up (b34ba00, 5c9010f) also not yet run on the board.
 
 **Nov 23 (see `docs/aar/2026-11-23_perception-demo-trials.md`):** perception rubric done on the rover: P1 20/20, P2 10/10, P3 24/24 (results also in `Desktop\CAPSTONE\Perception_Demo_Results.xlsx`). The start flag is read by the LiDAR (`flag_source: lidar`, 5-30 cm ahead); P1 runs from the controller (Cross starts/stops a trial). After a reboot, restart laps once if `/imu` is missing (manual driving fails too).
+
+**Dec 5:** flag-raise servo on GPIO12 (pin 32), driven by the dashboard (`flag_servo.py`): down at lap start, up at lap 3, D-pad up/down or the dashboard buttons by hand. Not yet run on the rover; pulse widths (1000/2000 us) untuned.

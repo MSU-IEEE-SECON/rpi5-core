@@ -82,6 +82,14 @@ Start-flag tuning (camera parameters, `ros2 param set /camera_node ...` or in th
 the P2 card with the flag down and up before the trials. `tag_period` (default 1.0 s) sets how
 often tags are read (0 turns tag reading off).
 
+## Flag servo (pin 32)
+
+- The flag servo signal goes to **GPIO12, physical pin 32**. Power the servo from 5 V, not the Pi's 3.3 V, and tie its ground to a Pi ground.
+- It goes **down** when laps start (D-pad left or **Arena laps**) and **up** when lap 3 starts.
+- To move it by hand, use **D-pad up** / **D-pad down** (this works with AUTO on or off), or the **Flag up** / **Flag down** buttons on the dashboard. The line under the buttons shows its state, or the error.
+- Code: `flag_servo.py` (the dashboard drives it). To tune the positions, POST `/api/flag {"us": 1500}` (500-2500), then set `DOWN_US` / `UP_US` in `flag_servo.py` and redeploy.
+- It needs `python3-lgpio`, or the hardware PWM overlay (`dtoverlay=pwm,pin=12,func=4` in `/boot/firmware/config.txt`, then a reboot). If the dashboard says "Permission denied", the `rover` user needs access to `/dev/gpiochip*` (see `docs/05_hallway_demo.md`).
+
 ## Terminal commands
 
 | Command | What it does |
