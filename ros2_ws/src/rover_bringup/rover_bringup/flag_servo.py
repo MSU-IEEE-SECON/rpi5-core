@@ -4,8 +4,9 @@ Down for the race, up when lap 3 starts (lap/info 'laps' reaches RAISE_AT_LAPS);
 the controller and the dashboard buttons move it by hand. Wiring: signal to pin 32, servo power
 from 5 V (not the Pi's 3.3 V), servo ground to a Pi ground.
 
-Pulses come from python3-lgpio if it is installed, else from the Pi 5's hardware PWM (needs
-`dtoverlay=pwm,pin=12,func=4` in /boot/firmware/config.txt and a reboot). UNTESTED on the rover.
+Pulses come from python3-lgpio if it is installed, else from the Pi 5's hardware PWM (the Pi has
+no lgpio): one time, `rover.sh flagsetup` (sudo) adds `dtoverlay=pwm,pin=12,func=4` to
+/boot/firmware/config.txt and flag-pwm.service, which exports the channel for the dashboard. Reboot.
 """
 import glob
 import os
@@ -38,6 +39,7 @@ def _open():
                 lgpio.gpio_claim_output(h, PIN, 0)
                 return (lambda us: lgpio.tx_servo(h, PIN, us, 50)), 'lgpio'
             lgpio.gpiochip_close(h)
+    err = 'no PWM chips'
     for chip in sorted(glob.glob('/sys/class/pwm/pwmchip*')):
         try:
             if open(chip + '/npwm').read().strip() != '4':     # the RP1 PWM block has 4 channels
@@ -49,10 +51,10 @@ def _open():
             _write(ch + '/period', 20_000_000)                  # 50 Hz
             _write(ch + '/enable', 1)
             return (lambda us: _write(ch + '/duty_cycle', us * 1000)), 'hardware PWM ' + ch
-        except OSError:
-            continue
-    raise RuntimeError('no python3-lgpio and no hardware PWM on GPIO12 '
-                       '(add dtoverlay=pwm,pin=12,func=4 to /boot/firmware/config.txt, reboot)')
+        except OSError as e:
+            err = f'{chip}: {e}'
+    raise RuntimeError(f'no python3-lgpio and no hardware PWM on GPIO12 ({err}); '
+                       'run once on the Pi: bash ~/repos/rpi5-core/pi_setup/rover.sh flagsetup, then reboot')
 
 
 class FlagServo:

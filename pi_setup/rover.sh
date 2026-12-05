@@ -16,6 +16,7 @@
 #   bash ~/repos/rpi5-core/pi_setup/rover.sh calibrate  find the rover's front + usable arc (hold a box up when told)
 #   bash ~/repos/rpi5-core/pi_setup/rover.sh snapshot   save 2 s of raw scans to ~/rover_data/snapshots
 #   bash ~/repos/rpi5-core/pi_setup/rover.sh dashboard  install/restart the web dashboard (http://<pi>:8080)
+#   bash ~/repos/rpi5-core/pi_setup/rover.sh flagsetup  one time: hardware PWM for the flag servo (pin 32), then reboot
 
 # The code lives in the git clone (git pull to update). Per-rover settings
 # (self mask, LiDAR calibration) live in ~/rover_data so pulls never touch them.
@@ -104,6 +105,15 @@ case "$1" in
         systemctl is-active --quiet rover-dashboard \
             && echo "dashboard running: open http://192.168.137.50:8080 on the laptop" \
             || { echo "dashboard FAILED:"; journalctl -u rover-dashboard -n 15 --no-pager; }
+        ;;
+    flagsetup)
+        # one time: hardware PWM on GPIO12 (pin 32) for the flag servo; needs sudo, then a reboot
+        CFG=/boot/firmware/config.txt
+        grep -q '^dtoverlay=pwm,pin=12,func=4' $CFG || { printf '
+[all]
+dtoverlay=pwm,pin=12,func=4
+' | sudo tee -a $CFG > /dev/null             && echo "added the PWM overlay to $CFG"; }
+        sudo cp $ROOT/pi_setup/flag-pwm.service /etc/systemd/system/ && sudo systemctl daemon-reload             && sudo systemctl enable flag-pwm && echo "installed flag-pwm.service. Now: sudo reboot"
         ;;
     build)
         cd $WS && colcon build --symlink-install --packages-select rover_bringup && echo "build OK"
