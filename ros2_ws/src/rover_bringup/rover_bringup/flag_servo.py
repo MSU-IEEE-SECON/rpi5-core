@@ -55,7 +55,18 @@ def _open():
             if not os.path.isdir(ch):
                 _write(chip + '/export', 0)
                 time.sleep(0.2)
-            _write(ch + '/period', 20_000_000)                  # 50 Hz
+            try:
+                _write(ch + '/period', 20_000_000)              # 50 Hz
+            except OSError as e:                                # probe what the driver takes (debug)
+                ok = []
+                for p in (10_000_000, 5_000_000, 1_000_000, 100_000):
+                    try:
+                        _write(ch + '/period', p)
+                        ok.append(p)
+                    except OSError:
+                        pass
+                info = {f: open(f'{ch}/{f}').read().strip() for f in ('period', 'duty_cycle', 'enable')}
+                raise OSError(e.errno, f'{e.strerror}; periods that work: {ok}; now {info}') from e
             _write(ch + '/enable', 1)
             return (lambda us: _write(ch + '/duty_cycle', us * 1000)), 'hardware PWM ' + name
         except OSError as e:
