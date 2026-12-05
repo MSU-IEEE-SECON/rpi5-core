@@ -88,7 +88,7 @@ often tags are read (0 turns tag reading off).
 - It goes **down** when laps start (D-pad left or **Arena laps**) and **up** when lap 3 starts.
 - To move it by hand, use **D-pad up** / **D-pad down** (this works with AUTO on or off), or the **Flag up** / **Flag down** buttons on the dashboard. The line under the buttons shows its state, or the error.
 - Code: `flag_servo.py` (the dashboard drives it). To tune the positions, POST `/api/flag {"us": 1500}` (500-2500), then set `DOWN_US` / `UP_US` in `flag_servo.py` and redeploy.
-- One-time setup on the Pi (it asks for the sudo password): `bash ~/repos/rpi5-core/pi_setup/rover.sh flagsetup`, then `sudo reboot`. This turns on the hardware PWM (`dtoverlay=pwm,pin=12,func=4`) and installs `flag-pwm.service`, which gives the dashboard access to it at each boot.
+- No setup needed: the pulses are timed in software through `/dev/gpiochip4`, which is open to the `dialout` group. Ubuntu leaves the Pi 5's hardware PWM clock off, so the hardware PWM can't be used. `rover.sh flagdiag` (dashboard action `flagdiag`) reports GPIO and PWM access.
 
 ## Terminal commands
 

@@ -10,7 +10,6 @@ open to the dialout group; no sudo). A child process sends 50 Hz pulses for MOVE
 move, then stops so the servo doesn't jitter.
 # ponytail: pulses stop after MOVE_S (the servo holds by gear friction); pulse forever if the flag sags.
 """
-import fcntl
 import glob
 import os
 import struct
@@ -34,6 +33,7 @@ REQ = struct.Struct('=64I32sQI5I240xII5Ii')                        # struct gpio
 
 def request_line(pin=PIN):
     """-> fd of `pin` as an output on the RP1 GPIO chip (label pinctrl-rp1)."""
+    import fcntl                   # Linux only (the tests run on Windows too)
     errs = []
     for dev in sorted(glob.glob('/dev/gpiochip*')):
         try:
@@ -59,6 +59,7 @@ def request_line(pin=PIN):
 
 def pulse(fd, us, secs):
     """50 Hz pulses of `us` for `secs`; busy-waits the high part (run in its own process: no GIL)."""
+    import fcntl
     hi, lo = struct.pack('=QQ', 1, 1), struct.pack('=QQ', 0, 1)
     end = time.monotonic() + secs
     while time.monotonic() < end:
