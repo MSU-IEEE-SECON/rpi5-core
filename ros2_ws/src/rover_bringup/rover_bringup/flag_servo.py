@@ -4,75 +4,84 @@ Down for the race, up when lap 3 starts (lap/info 'laps' reaches RAISE_AT_LAPS);
 the controller and the dashboard buttons move it by hand. Wiring: signal to pin 32, servo power
 from 5 V (not the Pi's 3.3 V), servo ground to a Pi ground.
 
-Pulses come from python3-lgpio if it is installed, else from the Pi 5's hardware PWM (the Pi has
-no lgpio): one time, `rover.sh flagsetup` (sudo) adds `dtoverlay=pwm,pin=12,func=4` to
-/boot/firmware/config.txt and flag-pwm.service, which exports the channel for the dashboard. Reboot.
+The Pi has no GPIO library and Ubuntu leaves the RP1 PWM clock off (every period is refused), so
+the pulses are timed in software through the GPIO character device (/dev/gpiochip4 on this Pi is
+open to the dialout group; no sudo). A child process sends 50 Hz pulses for MOVE_S after each
+move, then stops so the servo doesn't jitter.
+# ponytail: pulses stop after MOVE_S (the servo holds by gear friction); pulse forever if the flag sags.
 """
+import fcntl
 import glob
 import os
+import struct
+import subprocess
+import sys
 import threading
 import time
 
-PIN = 12                       # BCM GPIO12 = physical pin 32 (PWM0 channel 0 on the Pi 5)
+PIN = 12                       # BCM GPIO12 = physical pin 32 (line 12 of the RP1 chip)
 DOWN_US, UP_US = 1000, 2000    # pulse widths (us). Tune with POST /api/flag {"us": ...}, then set here.
 RAISE_AT_LAPS = 2              # raise when 2 laps are done (lap 3 starts)
+MOVE_S = 1.0                   # seconds of pulses per move
+
+# Linux GPIO uAPI v2 (linux/gpio.h)
+CHIPINFO = (2 << 30) | (68 << 16) | (0xB4 << 8) | 0x01            # GPIO_GET_CHIPINFO_IOCTL
+GET_LINE = (3 << 30) | (592 << 16) | (0xB4 << 8) | 0x07           # GPIO_V2_GET_LINE_IOCTL
+SET_VALUES = (3 << 30) | (16 << 16) | (0xB4 << 8) | 0x0F          # GPIO_V2_LINE_SET_VALUES_IOCTL
+FLAG_OUTPUT = 1 << 3
+REQ = struct.Struct('=64I32sQI5I240xII5Ii')                        # struct gpio_v2_line_request
 
 
-def _write(path, value):
-    try:
-        with open(path, 'w') as f:
-            f.write(str(value))
-    except OSError as e:
-        raise OSError(e.errno, f'{e.strerror} writing {value} to {os.path.basename(path)}') from e
+def request_line(pin=PIN):
+    """-> fd of `pin` as an output on the RP1 GPIO chip (label pinctrl-rp1)."""
+    errs = []
+    for dev in sorted(glob.glob('/dev/gpiochip*')):
+        try:
+            chip = os.open(dev, os.O_RDWR)
+        except OSError as e:
+            errs.append(f'{dev}: {e.strerror}')
+            continue
+        try:
+            info = bytearray(68)
+            fcntl.ioctl(chip, CHIPINFO, info)
+            if b'rp1' not in info[32:64]:
+                continue
+            req = bytearray(REQ.pack(*([pin] + [0] * 63), b'flag_servo', FLAG_OUTPUT, 0, *[0] * 5,
+                                     1, 0, *[0] * 5, 0))
+            fcntl.ioctl(chip, GET_LINE, req)
+            return REQ.unpack(req)[-1]
+        except OSError as e:
+            errs.append(f'{dev}: {e.strerror}')
+        finally:
+            os.close(chip)
+    raise RuntimeError('no RP1 GPIO chip we can open (%s)' % ('; '.join(errs) or 'none found'))
+
+
+def pulse(fd, us, secs):
+    """50 Hz pulses of `us` for `secs`; busy-waits the high part (run in its own process: no GIL)."""
+    hi, lo = struct.pack('=QQ', 1, 1), struct.pack('=QQ', 0, 1)
+    end = time.monotonic() + secs
+    while time.monotonic() < end:
+        t0 = time.perf_counter()
+        fcntl.ioctl(fd, SET_VALUES, hi)
+        while time.perf_counter() - t0 < us * 1e-6:
+            pass
+        fcntl.ioctl(fd, SET_VALUES, lo)
+        time.sleep(max(0.0, 0.02 - (time.perf_counter() - t0)))
 
 
 def _open():
-    """-> (send(us), how). Raises RuntimeError if neither lgpio nor hardware PWM is available."""
-    try:
-        import lgpio
-    except ImportError:
-        lgpio = None
-    if lgpio:
-        for chip in (0, 4):    # the Pi 5's header is gpiochip4 on older kernels, gpiochip0 on newer
-            try:
-                h = lgpio.gpiochip_open(chip)
-            except lgpio.error:
-                continue
-            if 'rp1' in lgpio.gpiochip_get_info(h)[3]:
-                lgpio.gpio_claim_output(h, PIN, 0)
-                return (lambda us: lgpio.tx_servo(h, PIN, us, 50)), 'lgpio'
-            lgpio.gpiochip_close(h)
-    errs = []
-    # the Pi 5 has two 4-channel PWM blocks: 1f00098000.pwm drives GPIO12 (the overlay), the other the fan
-    chips = sorted(glob.glob('/sys/class/pwm/pwmchip*'), key=lambda c: '98000.pwm' not in os.path.realpath(c))
-    for chip in chips:
-        name = '%s (%s)' % (os.path.basename(chip), os.path.realpath(chip).split('/')[-3])
-        try:
-            if open(chip + '/npwm').read().strip() != '4':     # the RP1 PWM blocks have 4 channels
-                errs.append(name + ': not 4 channels')
-                continue
-            ch = chip + '/pwm0'
-            if not os.path.isdir(ch):
-                _write(chip + '/export', 0)
-                time.sleep(0.2)
-            try:
-                _write(ch + '/period', 20_000_000)              # 50 Hz
-            except OSError as e:                                # probe what the driver takes (debug)
-                ok = []
-                for p in (10_000_000, 5_000_000, 1_000_000, 100_000):
-                    try:
-                        _write(ch + '/period', p)
-                        ok.append(p)
-                    except OSError:
-                        pass
-                info = {f: open(f'{ch}/{f}').read().strip() for f in ('period', 'duty_cycle', 'enable')}
-                raise OSError(e.errno, f'{e.strerror}; periods that work: {ok}; now {info}') from e
-            _write(ch + '/enable', 1)
-            return (lambda us: _write(ch + '/duty_cycle', us * 1000)), 'hardware PWM ' + name
-        except OSError as e:
-            errs.append(f'{name}: {e}')
-    raise RuntimeError('no python3-lgpio and no hardware PWM on GPIO12 (%s); run once on the Pi: '
-                       'bash ~/repos/rpi5-core/pi_setup/rover.sh flagsetup, then reboot' % ('; '.join(errs) or 'no PWM chips'))
+    """-> (send(us), how). send starts a child process that pulses the line (killing the last one)."""
+    fd = request_line()
+    child = [None]
+
+    def send(us):
+        if child[0] is not None and child[0].poll() is None:
+            child[0].kill()
+            child[0].wait()
+        child[0] = subprocess.Popen([sys.executable, '-m', 'rover_bringup.flag_servo', str(fd), str(us)],
+                                    pass_fds=(fd,))
+    return send, 'GPIO12 software pulses'
 
 
 class FlagServo:
@@ -97,3 +106,7 @@ class FlagServo:
 
     def state(self):
         return {'up': self.up, 'us': self.us, 'how': self.how, 'error': self.error}
+
+
+if __name__ == '__main__':      # child: python -m rover_bringup.flag_servo <fd> <us>
+    pulse(int(sys.argv[1]), int(sys.argv[2]), MOVE_S)
