@@ -157,4 +157,4 @@ the rover yet. Pivot corners + speed-up (b34ba00, 5c9010f) also not yet run on t
 
 **Nov 23 (see `docs/aar/2026-11-23_perception-demo-trials.md`):** perception rubric done on the rover: P1 20/20, P2 10/10, P3 24/24 (results also in `Desktop\CAPSTONE\Perception_Demo_Results.xlsx`). The start flag is read by the LiDAR (`flag_source: lidar`, 5-30 cm ahead); P1 runs from the controller (Cross starts/stops a trial). After a reboot, restart laps once if `/imu` is missing (manual driving fails too).
 
-**Dec 5:** flag-raise servo on GPIO12 (pin 32), driven by the dashboard (`flag_servo.py`): down at lap start, up at lap 3, D-pad up/down or the dashboard buttons by hand. Not yet run on the rover; pulse widths (1000/2000 us) untuned.
+**Dec 5:** flag-raise servo on GPIO12 (pin 32), driven by the dashboard (`flag_servo.py`): down at lap start, up at lap 3, D-pad up/down or the dashboard buttons by hand. down 2000 us, up 1000 us (checked on the rover).

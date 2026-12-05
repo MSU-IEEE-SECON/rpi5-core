@@ -19,7 +19,7 @@ import threading
 import time
 
 PIN = 12                       # BCM GPIO12 = physical pin 32 (line 12 of the RP1 chip)
-DOWN_US, UP_US = 1000, 2000    # pulse widths (us). Tune with POST /api/flag {"us": ...}, then set here.
+DOWN_US, UP_US = 2000, 1000    # pulse widths (us). Tune with POST /api/flag {"us": ...}, then set here.
 RAISE_AT_LAPS = 2              # raise when 2 laps are done (lap 3 starts)
 MOVE_S = 1.0                   # seconds of pulses per move
 
