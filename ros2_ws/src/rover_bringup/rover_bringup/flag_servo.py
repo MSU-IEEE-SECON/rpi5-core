@@ -39,10 +39,14 @@ def _open():
                 lgpio.gpio_claim_output(h, PIN, 0)
                 return (lambda us: lgpio.tx_servo(h, PIN, us, 50)), 'lgpio'
             lgpio.gpiochip_close(h)
-    err = 'no PWM chips'
-    for chip in sorted(glob.glob('/sys/class/pwm/pwmchip*')):
+    errs = []
+    # the Pi 5 has two 4-channel PWM blocks: 1f00098000.pwm drives GPIO12 (the overlay), the other the fan
+    chips = sorted(glob.glob('/sys/class/pwm/pwmchip*'), key=lambda c: '98000.pwm' not in os.path.realpath(c))
+    for chip in chips:
+        name = '%s (%s)' % (os.path.basename(chip), os.path.realpath(chip).split('/')[-3])
         try:
-            if open(chip + '/npwm').read().strip() != '4':     # the RP1 PWM block has 4 channels
+            if open(chip + '/npwm').read().strip() != '4':     # the RP1 PWM blocks have 4 channels
+                errs.append(name + ': not 4 channels')
                 continue
             ch = chip + '/pwm0'
             if not os.path.isdir(ch):
@@ -50,11 +54,11 @@ def _open():
                 time.sleep(0.2)
             _write(ch + '/period', 20_000_000)                  # 50 Hz
             _write(ch + '/enable', 1)
-            return (lambda us: _write(ch + '/duty_cycle', us * 1000)), 'hardware PWM ' + ch
+            return (lambda us: _write(ch + '/duty_cycle', us * 1000)), 'hardware PWM ' + name
         except OSError as e:
-            err = f'{chip}: {e}'
-    raise RuntimeError(f'no python3-lgpio and no hardware PWM on GPIO12 ({err}); '
-                       'run once on the Pi: bash ~/repos/rpi5-core/pi_setup/rover.sh flagsetup, then reboot')
+            errs.append(f'{name}: {e}')
+    raise RuntimeError('no python3-lgpio and no hardware PWM on GPIO12 (%s); run once on the Pi: '
+                       'bash ~/repos/rpi5-core/pi_setup/rover.sh flagsetup, then reboot' % ('; '.join(errs) or 'no PWM chips'))
 
 
 class FlagServo:
