@@ -19,8 +19,11 @@ RAISE_AT_LAPS = 2              # raise when 2 laps are done (lap 3 starts)
 
 
 def _write(path, value):
-    with open(path, 'w') as f:
-        f.write(str(value))
+    try:
+        with open(path, 'w') as f:
+            f.write(str(value))
+    except OSError as e:
+        raise OSError(e.errno, f'{e.strerror} writing {value} to {os.path.basename(path)}') from e
 
 
 def _open():
